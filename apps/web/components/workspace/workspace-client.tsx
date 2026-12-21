@@ -27,7 +27,19 @@ import { ProblemPanel } from "./problem-panel"
 import { MonacoCodeEditor, type MonacoCodeEditorHandle } from "./monaco-code-editor"
 import { TerminalPanel } from "./terminal-panel"
 import { CFSubmitModal } from "./cf-submit-modal"
-import { DEFAULT_TEMPLATES, LANGUAGE_OPTIONS, isLegacyDefaultTemplate } from "@/lib/code-templates"
+import { DEFAULT_TEMPLATES, LANGUAGE_OPTIONS } from "@/lib/code-templates"
+import {
+  getCanonicalProblemKey,
+  loadCustomTestCases,
+  loadLastWorkspaceSession,
+  loadProblemLanguage,
+  loadWorkspaceCode,
+  mergeSampleAndCustomTestCases,
+  saveCustomTestCases,
+  saveLastWorkspaceSession,
+  saveProblemLanguage,
+  saveWorkspaceCode,
+} from "@/lib/workspace-session"
 import { getProblemStatementDetails } from "@/lib/problem-statement-helper"
 import { useRunCode } from "@/lib/code-execution"
 import { useProblems, useProblem, useProblemStatement, useProblemSearch } from "@/hooks/use-problems"
@@ -68,6 +80,42 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
   })
 
   const [selectedProblem, setSelectedProblem] = useState<Problem | ProblemSearchResult | null>(null)
+  const [sessionChecked, setSessionChecked] = useState<boolean>(
+    Boolean(problemIdParam || searchQueryParam)
+  )
+  const prevProblemIdParamRef = useRef(problemIdParam)
+
+  // Clear stale selectedProblem if URL problemId changes externally (e.g. browser Back/Forward)
+  useEffect(() => {
+    if (problemIdParam !== prevProblemIdParamRef.current) {
+      prevProblemIdParamRef.current = problemIdParam
+      if (selectedProblem && problemIdParam) {
+        const selectedKey = getCanonicalProblemKey(selectedProblem)
+        if (selectedKey !== problemIdParam && selectedProblem.id !== problemIdParam) {
+          setSelectedProblem(null)
+        }
+      }
+    }
+  }, [problemIdParam, selectedProblem])
+
+  // Restore the latest active problem and language when opening bare /solve
+  useEffect(() => {
+    if (problemIdParam || searchQueryParam) {
+      setSessionChecked(true)
+      return
+    }
+    if (!selectedProblem) {
+      const lastSession = loadLastWorkspaceSession()
+      if (lastSession) {
+        setSelectedProblem(lastSession.problem)
+        setLanguage(lastSession.language)
+        router.replace(`/solve?problemId=${encodeURIComponent(lastSession.problemParam)}`, {
+          scroll: false,
+        })
+      }
+    }
+    setSessionChecked(true)
+  }, [problemIdParam, searchQueryParam, selectedProblem, router])
 
   // Auto-select problem matching search query if no specific problemIdParam is given
   useEffect(() => {
@@ -161,8 +209,14 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
         }
       }
     }
+    if (!sessionChecked) return null
     return problems[0] ?? null
-  }, [selectedProblem, problemIdParam, problems, stmtData])
+  }, [selectedProblem, problemIdParam, problems, directProblem, stmtData, sessionChecked])
+
+  const canonicalProblemKey = useMemo(
+    () => getCanonicalProblemKey(currentProblem),
+    [currentProblem]
+  )
 
   // Language & Code State
   const [language, setLanguage] = useState<SupportedLanguage>("cpp")
@@ -305,49 +359,85 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
     }
   }, [isDraggingHorizontal, isDraggingVertical])
 
-  // Update test cases when problem changes or when live sample tests arrive from Codeforces
+  // Update test cases when problem changes or when live sample tests arrive from Codeforces,
+  // preserving any custom testcases saved for this problem.
   useEffect(() => {
+    if (!currentProblem) return
+    const customCases = loadCustomTestCases(currentProblem)
+
     if (!stmtData?.is_fallback && stmtData?.sample_tests && stmtData.sample_tests.length > 0) {
-      setTestCases(stmtData.sample_tests)
+      setTestCases(mergeSampleAndCustomTestCases(stmtData.sample_tests, customCases))
       setLastRunResult(null)
-    } else if (stmtData?.is_fallback && currentProblem) {
+    } else if (stmtData?.is_fallback) {
       const details = getProblemStatementDetails(currentProblem)
-      setTestCases(details.sampleTests)
+      setTestCases(mergeSampleAndCustomTestCases(details.sampleTests, customCases))
       setLastRunResult(null)
-    } else if (currentProblem && !stmtData) {
+    } else if (!stmtData) {
       // If problem has curated official samples (e.g. 166A, 2064B), load them immediately
       const details = getProblemStatementDetails(currentProblem)
       if (details.sampleTests.length > 0 && !details.description.includes("follow the step-by-step")) {
-        setTestCases(details.sampleTests)
+        setTestCases(mergeSampleAndCustomTestCases(details.sampleTests, customCases))
+        setLastRunResult(null)
+      } else if (customCases.length > 0) {
+        setTestCases(customCases)
         setLastRunResult(null)
       }
     }
-  }, [currentProblem?.id, stmtData?.is_fallback, stmtData?.sample_tests])
+  }, [canonicalProblemKey, stmtData?.is_fallback, stmtData?.sample_tests])
 
+  // Restore saved per-problem language on switch and persist the latest active session
+  const prevProblemKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    const storageKey = `novacp_workspace_${currentProblem?.id || "scratch"}_${language}`
-    const saved = localStorage.getItem(storageKey)
-    if (saved && !isLegacyDefaultTemplate(saved, language)) {
-      setCode(saved)
-    } else {
-      const defaultBoilerplate = DEFAULT_TEMPLATES[language]
-      setCode(defaultBoilerplate)
-      localStorage.setItem(storageKey, defaultBoilerplate)
+    if (!sessionChecked || !currentProblem) return
+    const isProblemSwitch = prevProblemKeyRef.current !== canonicalProblemKey
+    prevProblemKeyRef.current = canonicalProblemKey
+
+    if (isProblemSwitch) {
+      const savedLang = loadProblemLanguage(currentProblem)
+      if (savedLang && savedLang !== language) {
+        setLanguage(savedLang)
+        saveLastWorkspaceSession(currentProblem, savedLang)
+        return
+      }
     }
-  }, [currentProblem?.id, language])
+    saveLastWorkspaceSession(currentProblem, language)
+  }, [sessionChecked, canonicalProblemKey, currentProblem, language])
+
+  // Restore saved code for the current problem and language
+  useEffect(() => {
+    if (!sessionChecked || !currentProblem) return
+    const loaded = loadWorkspaceCode(currentProblem, language)
+    setCode(loaded)
+  }, [sessionChecked, canonicalProblemKey, language])
 
   const handleCodeChange = (newCode: string) => {
     setCode(newCode)
-    const storageKey = `novacp_workspace_${currentProblem?.id || "scratch"}_${language}`
-    localStorage.setItem(storageKey, newCode)
+    saveWorkspaceCode(currentProblem, language, newCode)
   }
+
+  const handleLanguageChange = (nextLang: SupportedLanguage) => {
+    setLanguage(nextLang)
+    if (currentProblem) {
+      saveProblemLanguage(currentProblem, nextLang)
+      saveLastWorkspaceSession(currentProblem, nextLang)
+    }
+  }
+
+  const handleTestCasesChange = useCallback(
+    (updated: TestCase[]) => {
+      setTestCases(updated)
+      if (currentProblem) {
+        saveCustomTestCases(currentProblem, updated)
+      }
+    },
+    [currentProblem]
+  )
 
   // Reset starter boilerplate
   const handleResetTemplate = () => {
     const defaultBoilerplate = DEFAULT_TEMPLATES[language]
     setCode(defaultBoilerplate)
-    const storageKey = `novacp_workspace_${currentProblem?.id || "scratch"}_${language}`
-    localStorage.setItem(storageKey, defaultBoilerplate)
+    saveWorkspaceCode(currentProblem, language, defaultBoilerplate)
   }
 
   // Run user code
@@ -519,7 +609,7 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
 
           <select
             value={language}
-            onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
+            onChange={(e) => handleLanguageChange(e.target.value as SupportedLanguage)}
             className="rounded-md border border-border bg-surface-2 px-2.5 py-1 font-mono text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
           >
             {LANGUAGE_OPTIONS.map((opt) => (
@@ -620,7 +710,10 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
             <ProblemPanel
               problem={currentProblem}
               sessionCookie={cfCookie}
-              onLoadSampleTests={(samples) => setTestCases(samples)}
+              onLoadSampleTests={(samples) => {
+                const customCases = loadCustomTestCases(currentProblem)
+                setTestCases(mergeSampleAndCustomTestCases(samples, customCases))
+              }}
               fontSize={problemFontSize}
               onFontSizeChange={(newSize) => {
                 setProblemFontSize(newSize)
@@ -713,7 +806,7 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
           >
             <TerminalPanel
               testCases={testCases}
-              onChangeTestCases={setTestCases}
+              onChangeTestCases={handleTestCasesChange}
               lastRunResult={lastRunResult}
               isRunning={runCodeMutation.isPending}
               isCollapsed={isTerminalCollapsed}
