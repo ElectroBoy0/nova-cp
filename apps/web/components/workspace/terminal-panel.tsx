@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import {
   Terminal,
   CheckCircle2,
@@ -36,6 +36,18 @@ export function TerminalPanel({
   onToggleCollapse,
 }: TerminalPanelProps) {
   const [activeTab, setActiveTab] = useState<"tests" | "console" | "compiler">("tests")
+
+  useEffect(() => {
+    if (!lastRunResult) return
+    if (
+      (lastRunResult.status === "COMPILATION_ERROR" || lastRunResult.status === "INTERNAL_ERROR") &&
+      lastRunResult.compile_output
+    ) {
+      setActiveTab("compiler")
+    } else {
+      setActiveTab((prev) => (prev === "compiler" ? "tests" : prev))
+    }
+  }, [lastRunResult])
 
   const getOverallStatusPill = () => {
     if (isRunning) {

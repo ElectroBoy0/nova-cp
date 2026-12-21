@@ -381,8 +381,16 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
         })
         setTestCases(updated)
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Run code error:", err)
+      const message = err instanceof Error ? err.message : "Code execution request failed."
+      setLastRunResult({
+        status: "INTERNAL_ERROR",
+        compile_output: message,
+        total_time_ms: 0,
+        peak_memory_kb: 0,
+        test_cases: [],
+      })
     }
   }, [runCodeMutation, language, code, testCases, isTerminalCollapsed])
 

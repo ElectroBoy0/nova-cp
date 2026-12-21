@@ -17,6 +17,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     default-jdk-headless \
     && rm -rf /var/lib/apt/lists/*
 
+# Precompile <bits/stdc++.h> for C++20 (-O2 -DONLINE_JUDGE) so sandboxed C++
+# compilations complete rapidly even on CPU/RAM-constrained containers
+RUN set -eux; \
+    STDCXX_HEADER="$(echo '#include <bits/stdc++.h>' | g++ -std=c++20 -M -x c++ - | tr ' \t' '\n' | grep -m1 '/bits/stdc++.h$' || true)"; \
+    if [ -z "$STDCXX_HEADER" ]; then \
+        STDCXX_HEADER="$(find /usr/include -path '*/bits/stdc++.h' -print -quit || true)"; \
+    fi; \
+    if [ -n "$STDCXX_HEADER" ] && [ -f "$STDCXX_HEADER" ]; then \
+        g++ -O2 -std=c++20 -DONLINE_JUDGE -x c++-header "$STDCXX_HEADER" -o "${STDCXX_HEADER}.gch"; \
+        chmod 644 "${STDCXX_HEADER}.gch"; \
+    fi
+
 # Install uv — the fast Python package manager
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 

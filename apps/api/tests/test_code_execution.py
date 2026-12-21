@@ -1,4 +1,5 @@
 import shutil
+
 import pytest
 from httpx import AsyncClient
 
@@ -39,7 +40,9 @@ async def test_python_code_execution_passed(client: AsyncClient, internal_header
 
 
 @pytest.mark.asyncio
-async def test_python_code_execution_wrong_answer(client: AsyncClient, internal_headers: dict[str, str]):
+async def test_python_code_execution_wrong_answer(
+    client: AsyncClient, internal_headers: dict[str, str]
+):
     """
     Test executing Python code that outputs wrong answer on one test case.
     """
@@ -80,7 +83,9 @@ async def test_python_code_runtime_error(client: AsyncClient, internal_headers: 
 
 
 @pytest.mark.asyncio
-async def test_python_code_time_limit_exceeded(client: AsyncClient, internal_headers: dict[str, str]):
+async def test_python_code_time_limit_exceeded(
+    client: AsyncClient, internal_headers: dict[str, str]
+):
     """
     Test executing Python code that times out.
     """
@@ -156,3 +161,60 @@ async def test_cpp_compilation_error(client: AsyncClient, internal_headers: dict
     assert data["status"] == "COMPILATION_ERROR"
     assert data["compile_output"] is not None
     assert "syntax_error_here" in data["compile_output"]
+
+
+@pytest.mark.asyncio
+async def test_cpp_bits_stdcpp_cp_template(client: AsyncClient, internal_headers: dict[str, str]):
+    """
+    Test compiling and executing a standard competitive programming template using
+    <bits/stdc++.h> and C++20 features (matching 1696B NIT Destroys the Universe).
+    """
+    from app.services.code_executor import CodeExecutorService
+
+    compiler = CodeExecutorService._find_compiler("cpp")
+    if not compiler or not CodeExecutorService._probe_cpp_compiler(
+        compiler, require_bits_stdc=True
+    ):
+        pytest.skip("C++ compiler with <bits/stdc++.h> not available on test environment")
+
+    payload = {
+        "language": "cpp",
+        "code": (
+            "#include <bits/stdc++.h>\n"
+            "using namespace std;\n"
+            "#define int long long\n"
+            "void fast_cin() { ios_base::sync_with_stdio(false); cin.tie(NULL); }\n"
+            "void solve() {\n"
+            "    int n; cin >> n;\n"
+            "    vector<int> a(n);\n"
+            "    for (int i = 0; i < n; i++) cin >> a[i];\n"
+            "    int segments = 0;\n"
+            "    for (int i = 0; i < n; i++) {\n"
+            "        if (a[i] != 0 && (i == 0 || a[i - 1] == 0)) segments++;\n"
+            "    }\n"
+            "    cout << min(segments, 2LL) << '\\n';\n"
+            "}\n"
+            "int32_t main() {\n"
+            "    fast_cin();\n"
+            "    int t; cin >> t;\n"
+            "    while (t--) solve();\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        "test_cases": [
+            {
+                "id": "1",
+                "input": "4\n4\n0 0 0 0\n5\n0 1 2 3 4\n7\n0 2 3 0 1 2 0\n1\n1000000000\n",
+                "expected_output": "0\n1\n2\n1\n",
+            }
+        ],
+        "time_limit_ms": 2000,
+        "memory_limit_mb": 256,
+    }
+
+    response = await client.post("/api/v1/code/run", json=payload, headers=internal_headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ACCEPTED"
+    assert data["test_cases"][0]["status"] == "PASSED"
+    assert data["test_cases"][0]["actual_output"].strip() == "0\n1\n2\n1"

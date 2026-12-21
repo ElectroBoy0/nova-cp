@@ -10,6 +10,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ from app.schemas.code_execution import (
 logger = logging.getLogger(__name__)
 
 MAX_OUTPUT_BYTES = 64 * 1024  # 64 KB max stdout/stderr per testcase
-COMPILE_TIMEOUT_SECONDS = 10.0
+COMPILE_TIMEOUT_SECONDS = 25.0
 
 # Base clean environment containing zero server secrets
 BASE_CLEAN_ENV: dict[str, str] = {
@@ -46,8 +47,9 @@ class CodeExecutorService:
     bounded streams, and strict CPU, memory, and wall-clock timeouts.
     """
 
-    # Concurrency semaphore to throttle CPU-intensive compilations per worker process
-    _COMPILATION_SEMAPHORE = asyncio.Semaphore(2)
+    # Serialize CPU- and RAM-intensive compilations per worker process to avoid
+    # OOM kills and CPU thrashing on constrained containers (e.g., 512MB / 0.1 vCPU)
+    _COMPILATION_SEMAPHORE = asyncio.Semaphore(1)
 
     # Compiler/runner verification caches
     _compiler_cache: dict[str, str | None] = {}
@@ -76,6 +78,7 @@ class CodeExecutorService:
         """
         POSIX preexec hook to configure kernel-level resource limits before execve.
         """
+
         def preexec():
             # 1. CPU Limit: soft limit triggers SIGXCPU, hard limit triggers SIGKILL
             if hasattr(resource, "RLIMIT_CPU"):
@@ -89,7 +92,11 @@ class CodeExecutorService:
 
             # 3. Virtual Address Space Limit (C++ and Python on Linux):
             # Explicitly NOT applied to Java as OpenJDK reserves several GBs upfront
-            if memory_bytes is not None and hasattr(resource, "RLIMIT_AS") and platform.system() == "Linux":
+            if (
+                memory_bytes is not None
+                and hasattr(resource, "RLIMIT_AS")
+                and platform.system() == "Linux"
+            ):
                 with contextlib.suppress(ValueError, OSError):
                     resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
 
@@ -171,22 +178,107 @@ class CodeExecutorService:
         return b"".join(stdout_chunks)[:max_bytes], b"".join(stderr_chunks)[:max_bytes]
 
     @classmethod
+    def _probe_cpp_compiler(cls, compiler_path: str, require_bits_stdc: bool) -> bool:
+        """
+        Verify that a C++ compiler binary can compile and link a minimal C++20 program
+        inside the sanitized execution environment.
+        """
+        header = "<bits/stdc++.h>" if require_bits_stdc else "<iostream>"
+        code = f"#include {header}\nint main() {{ return 0; }}\n"
+        try:
+            with tempfile.TemporaryDirectory(prefix="novacp_probe_") as tmpdir:
+                work_dir = Path(tmpdir)
+                src = work_dir / "probe.cpp"
+                out = work_dir / "probe.out"
+                src.write_text(code, encoding="utf-8")
+                res = subprocess.run(
+                    [compiler_path, "-O2", "-std=c++20", str(src), "-o", str(out)],
+                    cwd=str(work_dir),
+                    env=cls._make_clean_env(work_dir),
+                    capture_output=True,
+                    timeout=15.0,
+                )
+                return res.returncode == 0
+        except Exception:
+            return False
+
+    @classmethod
     def _find_compiler(cls, lang: Language) -> str | None:
         if lang in cls._compiler_cache:
             return cls._compiler_cache[lang]
 
         result: str | None = None
         if lang == "cpp":
-            for bin_name in ["g++", "clang++", "g++-12", "g++-13", "g++-11", "gcc"]:
-                found = shutil.which(bin_name)
-                if found:
-                    result = found
-                    break
-            if not result:
-                for path_str in ["/usr/bin/g++", "/usr/local/bin/g++", "/usr/bin/clang++", "/opt/homebrew/bin/g++"]:
-                    if Path(path_str).is_file() and os.access(path_str, os.X_OK):
-                        result = path_str
+            if sys.platform == "darwin":
+                # On macOS, /usr/bin/g++ is an Apple Clang shim lacking <bits/stdc++.h>.
+                # Prefer a working Homebrew GCC (with <bits/stdc++.h>), then fall back
+                # to any working C++ compiler (such as Apple clang++).
+                raw_candidates: list[str | None] = [
+                    shutil.which(name)
+                    for name in [
+                        "g++",
+                        "g++-16",
+                        "g++-15",
+                        "g++-14",
+                        "g++-13",
+                        "g++-12",
+                        "g++-11",
+                        "clang++",
+                        "gcc",
+                    ]
+                ]
+                for dir_path in ("/opt/homebrew/bin", "/usr/local/bin"):
+                    bin_dir = Path(dir_path)
+                    if bin_dir.is_dir():
+                        raw_candidates.extend(
+                            str(p)
+                            for p in sorted(bin_dir.glob("g++*"), reverse=True)
+                            if p.is_file()
+                        )
+                raw_candidates.append("/usr/bin/clang++")
+
+                candidates: list[str] = []
+                for cand in raw_candidates:
+                    if (
+                        cand
+                        and cand not in candidates
+                        and Path(cand).is_file()
+                        and os.access(cand, os.X_OK)
+                    ):
+                        candidates.append(cand)
+
+                for cand in candidates:
+                    if cls._probe_cpp_compiler(cand, require_bits_stdc=True):
+                        result = cand
                         break
+                if not result:
+                    for cand in candidates:
+                        if cls._probe_cpp_compiler(cand, require_bits_stdc=False):
+                            result = cand
+                            break
+            else:
+                for bin_name in [
+                    "g++",
+                    "clang++",
+                    "g++-14",
+                    "g++-13",
+                    "g++-12",
+                    "g++-11",
+                    "gcc",
+                ]:
+                    found = shutil.which(bin_name)
+                    if found:
+                        result = found
+                        break
+                if not result:
+                    for path_str in [
+                        "/usr/bin/g++",
+                        "/usr/local/bin/g++",
+                        "/usr/bin/clang++",
+                    ]:
+                        if Path(path_str).is_file() and os.access(path_str, os.X_OK):
+                            result = path_str
+                            break
         elif lang == "python":
             result = shutil.which("python3") or shutil.which("python") or "/usr/bin/python3"
         elif lang == "java":
@@ -204,7 +296,9 @@ class CodeExecutorService:
                 for path_str in ["/usr/bin/javac", "/usr/lib/jvm/default-java/bin/javac"]:
                     if Path(path_str).is_file() and os.access(path_str, os.X_OK):
                         try:
-                            res = subprocess.run([path_str, "-version"], capture_output=True, timeout=2.0)
+                            res = subprocess.run(
+                                [path_str, "-version"], capture_output=True, timeout=2.0
+                            )
                             if res.returncode == 0:
                                 result = path_str
                                 break
@@ -247,7 +341,9 @@ class CodeExecutorService:
         """
         Normalize output by converting line endings and trimming trailing whitespace on lines.
         """
-        lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+        lines = [
+            line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        ]
         while lines and not lines[-1]:
             lines.pop()
         return "\n".join(lines)
@@ -282,7 +378,7 @@ class CodeExecutorService:
 
                 cmd = [
                     compiler,
-                    "-O3",
+                    "-O2",
                     "-std=c++20",
                     "-DONLINE_JUDGE",
                     str(source_file),
@@ -306,11 +402,15 @@ class CodeExecutorService:
                             timeout=COMPILE_TIMEOUT_SECONDS,
                         )
 
-                    compile_str = (stderr.decode("utf-8", errors="replace") + stdout.decode("utf-8", errors="replace")).strip()
+                    compile_str = (
+                        stderr.decode("utf-8", errors="replace")
+                        + stdout.decode("utf-8", errors="replace")
+                    ).strip()
                     if proc.returncode != 0:
                         return CodeRunResponse(
                             status="COMPILATION_ERROR",
-                            compile_output=compile_str or "Compilation failed with non-zero exit code.",
+                            compile_output=compile_str
+                            or "Compilation failed with non-zero exit code.",
                             test_cases=[],
                         )
                     if compile_str:
@@ -320,7 +420,7 @@ class CodeExecutorService:
                     await cls._kill_process_group(proc)
                     return CodeRunResponse(
                         status="COMPILATION_ERROR",
-                        compile_output="Compilation timed out (> 10s).",
+                        compile_output=f"Compilation timed out (> {int(COMPILE_TIMEOUT_SECONDS)}s).",
                     )
                 except Exception as e:
                     await cls._kill_process_group(proc)
@@ -358,7 +458,10 @@ class CodeExecutorService:
                             timeout=COMPILE_TIMEOUT_SECONDS,
                         )
 
-                    compile_str = (stderr.decode("utf-8", errors="replace") + stdout.decode("utf-8", errors="replace")).strip()
+                    compile_str = (
+                        stderr.decode("utf-8", errors="replace")
+                        + stdout.decode("utf-8", errors="replace")
+                    ).strip()
                     if proc.returncode != 0:
                         return CodeRunResponse(
                             status="COMPILATION_ERROR",
@@ -371,7 +474,7 @@ class CodeExecutorService:
                     await cls._kill_process_group(proc)
                     return CodeRunResponse(
                         status="COMPILATION_ERROR",
-                        compile_output="Java compilation timed out (> 10s).",
+                        compile_output=f"Java compilation timed out (> {int(COMPILE_TIMEOUT_SECONDS)}s).",
                     )
                 except Exception as e:
                     await cls._kill_process_group(proc)
@@ -394,7 +497,11 @@ class CodeExecutorService:
             total_execution_ms = 0
 
             # If no test cases were supplied, run an empty default testcase
-            test_cases = request.test_cases if request.test_cases else [TestCaseInput(id="default", input="")]
+            test_cases = (
+                request.test_cases
+                if request.test_cases
+                else [TestCaseInput(id="default", input="")]
+            )
 
             for tc in test_cases:
                 tc_result, tc_status = await cls._execute_single_testcase(
@@ -414,7 +521,10 @@ class CodeExecutorService:
                 # Overall status priority: TLE > RTE > WA > ACCEPTED
                 if tc_status == "TIME_LIMIT_EXCEEDED" and overall_status != "TIME_LIMIT_EXCEEDED":
                     overall_status = "TIME_LIMIT_EXCEEDED"
-                elif tc_status == "RUNTIME_ERROR" and overall_status not in ("TIME_LIMIT_EXCEEDED", "RUNTIME_ERROR"):
+                elif tc_status == "RUNTIME_ERROR" and overall_status not in (
+                    "TIME_LIMIT_EXCEEDED",
+                    "RUNTIME_ERROR",
+                ):
                     overall_status = "RUNTIME_ERROR"
                 elif tc_status == "WRONG_ANSWER" and overall_status == "ACCEPTED":
                     overall_status = "WRONG_ANSWER"
