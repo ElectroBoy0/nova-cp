@@ -413,14 +413,21 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
         return
       }
 
-      // ⌘/ or Shift+? -> Toggle Shortcuts Guide
+      // ⌘/ or Shift+? (outside editable inputs / Monaco editor) -> Toggle Shortcuts Guide
+      const target = e.target
+      const activeEl = document.activeElement
+      const editableSelector =
+        "input, textarea, select, [contenteditable='true'], [role='textbox'], .monaco-editor"
+      const isEditable = Boolean(
+        (target instanceof Element && target.closest(editableSelector)) ||
+          (target instanceof HTMLElement && target.isContentEditable) ||
+          (activeEl instanceof Element && activeEl.closest(editableSelector)) ||
+          (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+      )
+
       if (
         (e.key === "/" && (e.metaKey || e.ctrlKey)) ||
-        (e.key === "?" &&
-          !e.metaKey &&
-          !e.ctrlKey &&
-          document.activeElement?.tagName !== "INPUT" &&
-          document.activeElement?.tagName !== "TEXTAREA")
+        (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditable)
       ) {
         e.preventDefault()
         setShowShortcutsModal((prev) => !prev)
