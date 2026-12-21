@@ -67,6 +67,16 @@ export function TerminalPanel({
     }
 
     if (lastRunResult.status === "ACCEPTED") {
+      const hasCheckedCase = lastRunResult.test_cases.some(
+        (tc) => tc.expected_output && tc.expected_output.trim().length > 0
+      )
+      if (!hasCheckedCase) {
+        return (
+          <span className="flex items-center gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-mono text-xs font-semibold text-sky-400">
+            <Terminal className="h-3.5 w-3.5" /> Executed ({lastRunResult.total_time_ms}ms)
+          </span>
+        )
+      }
       return (
         <span className="flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-400">
           <CheckCircle2 className="h-3.5 w-3.5" /> All Tests Passed ({lastRunResult.total_time_ms}

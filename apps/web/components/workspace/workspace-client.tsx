@@ -355,7 +355,7 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
         test_cases: testCases.map((tc) => ({
           id: tc.id,
           input: tc.input,
-          expected_output: tc.expected_output,
+          expected_output: tc.expected_output?.trim() ? tc.expected_output : undefined,
         })),
         time_limit_ms: 2000,
         memory_limit_mb: 256,

@@ -651,10 +651,11 @@ class CodeExecutorService:
                     "RUNTIME_ERROR",
                 )
 
-            # Compare output with expected if expected_output is given
+            # Compare output with expected only when non-empty expected_output is provided
             norm_actual = cls._normalize_output(stdout_str)
-            if tc.expected_output is not None:
-                norm_expected = cls._normalize_output(tc.expected_output)
+            has_expected = tc.expected_output is not None and tc.expected_output.strip() != ""
+            if has_expected:
+                norm_expected = cls._normalize_output(tc.expected_output or "")
                 if norm_actual == norm_expected:
                     status: TestCaseStatus = "PASSED"
                 else:
@@ -666,7 +667,7 @@ class CodeExecutorService:
                 TestCaseResult(
                     id=tc.id,
                     input=tc.input,
-                    expected_output=tc.expected_output,
+                    expected_output=tc.expected_output if has_expected else None,
                     actual_output=stdout_str,
                     status=status,
                     time_ms=elapsed_ms,

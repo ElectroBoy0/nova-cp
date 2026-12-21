@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
-import { Plus, Trash2, CheckCircle2, XCircle, AlertTriangle, Clock, Cpu } from "lucide-react"
+import { Plus, Trash2, CheckCircle2, XCircle, AlertTriangle, Clock, Cpu, Terminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { TestCase } from "@/types/code-execution"
@@ -16,13 +16,15 @@ export function TestcasesPanel({ testCases, onChangeTestCases }: TestcasesPanelP
 
   const currentCase = testCases.find((tc) => tc.id === activeTab) || testCases[0]
 
+  const hasExpectedOutput = (tc: TestCase) => Boolean(tc.expected_output?.trim())
+
   const handleAddTestCase = () => {
     const newId = `custom-${Date.now()}`
     const newCase: TestCase = {
       id: newId,
       name: `Test ${testCases.length + 1}`,
       input: "",
-      expected_output: "",
+      expected_output: undefined,
     }
     const updated = [...testCases, newCase]
     onChangeTestCases(updated)
@@ -47,8 +49,15 @@ export function TestcasesPanel({ testCases, onChangeTestCases }: TestcasesPanelP
     onChangeTestCases(updated)
   }
 
-  const getStatusBadge = (status?: string) => {
+  const getStatusBadge = (status?: string, withExpected?: boolean) => {
     if (!status || status === "PENDING") return null
+    if (status === "PASSED" && !withExpected) {
+      return (
+        <span className="flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-400">
+          <Terminal className="h-3 w-3" /> Output Ready
+        </span>
+      )
+    }
     if (status === "PASSED") {
       return (
         <span className="flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-400">
@@ -84,9 +93,12 @@ export function TestcasesPanel({ testCases, onChangeTestCases }: TestcasesPanelP
         <div className="scrollbar-none flex items-center gap-1.5 overflow-x-auto">
           {testCases.map((tc, index) => {
             const isActive = tc.id === (currentCase?.id || activeTab)
+            const tcHasExpected = hasExpectedOutput(tc)
             const dotColor =
               tc.status === "PASSED"
-                ? "bg-emerald-400"
+                ? tcHasExpected
+                  ? "bg-emerald-400"
+                  : "bg-sky-400"
                 : tc.status === "WRONG_ANSWER"
                   ? "bg-rose-400"
                   : tc.status === "TIME_LIMIT_EXCEEDED"
@@ -132,7 +144,7 @@ export function TestcasesPanel({ testCases, onChangeTestCases }: TestcasesPanelP
         {/* Status Pill & Runtime info */}
         {currentCase && (
           <div className="flex items-center gap-2">
-            {getStatusBadge(currentCase.status)}
+            {getStatusBadge(currentCase.status, hasExpectedOutput(currentCase))}
             {currentCase.time_ms !== undefined && currentCase.time_ms > 0 && (
               <span className="flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
                 <Clock className="h-3 w-3" /> {currentCase.time_ms}ms
@@ -191,7 +203,7 @@ export function TestcasesPanel({ testCases, onChangeTestCases }: TestcasesPanelP
                 </label>
                 <pre
                   className={`min-h-[80px] flex-1 w-full overflow-x-auto overflow-y-auto rounded border p-2.5 font-mono text-xs ${
-                    currentCase.status === "PASSED"
+                    currentCase.status === "PASSED" && hasExpectedOutput(currentCase)
                       ? "border-emerald-500/30 bg-emerald-950/20 text-emerald-300"
                       : currentCase.status === "WRONG_ANSWER"
                         ? "border-rose-500/30 bg-rose-950/20 text-rose-300"

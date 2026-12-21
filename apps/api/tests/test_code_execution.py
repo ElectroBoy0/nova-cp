@@ -218,3 +218,33 @@ async def test_cpp_bits_stdcpp_cp_template(client: AsyncClient, internal_headers
     assert data["status"] == "ACCEPTED"
     assert data["test_cases"][0]["status"] == "PASSED"
     assert data["test_cases"][0]["actual_output"].strip() == "0\n1\n2\n1"
+
+
+@pytest.mark.asyncio
+async def test_blank_expected_output_runs_without_wrong_answer(
+    client: AsyncClient, internal_headers: dict[str, str]
+):
+    """
+    Test that custom test cases with blank/empty expected_output execute and return
+    their actual stdout without falsely reporting WRONG_ANSWER.
+    """
+    payload = {
+        "language": "python",
+        "code": "print(123)\n",
+        "test_cases": [
+            {"id": "sample-1", "input": "", "expected_output": "123\n"},
+            {"id": "custom-1", "input": "", "expected_output": ""},
+            {"id": "custom-2", "input": "", "expected_output": "   \n"},
+        ],
+    }
+
+    response = await client.post("/api/v1/code/run", json=payload, headers=internal_headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ACCEPTED"
+    assert data["test_cases"][0]["status"] == "PASSED"
+    assert data["test_cases"][1]["status"] == "PASSED"
+    assert data["test_cases"][1]["actual_output"].strip() == "123"
+    assert data["test_cases"][1]["expected_output"] is None
+    assert data["test_cases"][2]["status"] == "PASSED"
+    assert data["test_cases"][2]["expected_output"] is None
