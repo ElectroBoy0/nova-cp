@@ -1,9 +1,14 @@
-import React, { useRef, useEffect } from "react"
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from "react"
 import Editor, { type OnMount } from "@monaco-editor/react"
 import { Loader2 } from "lucide-react"
 import type { SupportedLanguage } from "@/types/code-execution"
 import type { Snippet } from "@/types/snippets"
 import { getAvailableSnippets } from "@/lib/default-snippets"
+import { formatCodeIndentation } from "@/lib/code-formatter"
+
+export interface MonacoCodeEditorHandle {
+  formatCode: () => void
+}
 
 interface MonacoCodeEditorProps {
   language: SupportedLanguage
@@ -15,18 +20,68 @@ interface MonacoCodeEditorProps {
   userSnippets?: Snippet[]
 }
 
-export function MonacoCodeEditor({
-  language,
-  value,
-  onChange,
-  fontSize = 14,
-  onRun,
-  readOnly = false,
-  userSnippets = [],
-}: MonacoCodeEditorProps) {
-  const editorRef = useRef<any>(null)
-  const monacoRef = useRef<any>(null)
-  const providerRef = useRef<any>(null)
+export const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProps>(
+  function MonacoCodeEditor(
+    {
+      language,
+      value,
+      onChange,
+      fontSize = 14,
+      onRun,
+      readOnly = false,
+      userSnippets = [],
+    },
+    ref
+  ) {
+    const editorRef = useRef<any>(null)
+    const monacoRef = useRef<any>(null)
+    const providerRef = useRef<any>(null)
+    const zoomDisposableRef = useRef<{ dispose: () => void } | null>(null)
+    const languageRef = useRef<SupportedLanguage>(language)
+    languageRef.current = language
+    const onRunRef = useRef(onRun)
+    onRunRef.current = onRun
+
+    const formatCurrentCode = () => {
+      const editor = editorRef.current
+      const model = editor?.getModel?.()
+      if (!editor || !model) return
+
+      const currentValue = model.getValue()
+      const formatted = formatCodeIndentation(currentValue, languageRef.current, 4)
+      if (formatted !== currentValue) {
+        const prevPosition = editor.getPosition()
+        editor.pushUndoStop()
+        editor.executeEdits("novacp-indent", [
+          {
+            range: model.getFullModelRange(),
+            text: formatted,
+            forceMoveMarkers: true,
+          },
+        ])
+        editor.pushUndoStop()
+        if (prevPosition) {
+          const lineCount = model.getLineCount()
+          const lineNumber = Math.min(prevPosition.lineNumber, lineCount)
+          const column = Math.min(prevPosition.column, model.getLineMaxColumn(lineNumber))
+          editor.setPosition({ lineNumber, column })
+        }
+      }
+      editor.focus()
+    }
+
+    useImperativeHandle(ref, () => ({
+      formatCode: formatCurrentCode,
+    }))
+
+    useEffect(() => {
+      return () => {
+        if (zoomDisposableRef.current) {
+          zoomDisposableRef.current.dispose()
+          zoomDisposableRef.current = null
+        }
+      }
+    }, [])
 
   const monacoLanguage = language === "cpp" ? "cpp" : language === "python" ? "python" : "java"
 
@@ -137,10 +192,46 @@ export function MonacoCodeEditor({
 
     // Add keyboard shortcut for running code (Cmd+Enter on Mac, Ctrl+Enter on Win/Linux)
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-      if (onRun) {
-        onRun()
+      if (onRunRef.current) {
+        onRunRef.current()
       }
     })
+
+    // Add keyboard shortcut for auto-indenting code (Shift+Alt+F)
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
+      formatCurrentCode()
+    })
+
+    // Restore and persist mouse-wheel font zoom level
+    try {
+      const savedZoom = localStorage.getItem("novacp_workspace_editor_zoom")
+      if (savedZoom !== null) {
+        const parsedZoom = Number(savedZoom)
+        if (!Number.isNaN(parsedZoom) && parsedZoom >= -5 && parsedZoom <= 10) {
+          monaco.editor.EditorZoom.setZoomLevel(parsedZoom)
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (zoomDisposableRef.current) {
+      zoomDisposableRef.current.dispose()
+    }
+    zoomDisposableRef.current = monaco.editor.EditorZoom.onDidChangeZoomLevel(
+      (zoomLevel: number) => {
+        const clamped = Math.min(10, Math.max(-5, zoomLevel))
+        if (clamped !== zoomLevel) {
+          monaco.editor.EditorZoom.setZoomLevel(clamped)
+          return
+        }
+        try {
+          localStorage.setItem("novacp_workspace_editor_zoom", String(zoomLevel))
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    )
   }
 
   return (
@@ -154,6 +245,7 @@ export function MonacoCodeEditor({
         theme="vs-dark"
         options={{
           fontSize,
+          mouseWheelZoom: true,
           fontFamily: "var(--font-jetbrains-mono), 'JetBrains Mono', 'Fira Code', monospace",
           fontLigatures: true,
           lineNumbers: "on",
@@ -188,4 +280,4 @@ export function MonacoCodeEditor({
       />
     </div>
   )
-}
+})

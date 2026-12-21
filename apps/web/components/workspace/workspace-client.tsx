@@ -2,7 +2,17 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
-import { Play, RotateCcw, ExternalLink, Layers, Loader2, Keyboard, Minimize2, Send } from "lucide-react"
+import {
+  Play,
+  RotateCcw,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Keyboard,
+  Minimize2,
+  Send,
+  IndentIncrease,
+} from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -14,7 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { ProblemPanel } from "./problem-panel"
-import { MonacoCodeEditor } from "./monaco-code-editor"
+import { MonacoCodeEditor, type MonacoCodeEditorHandle } from "./monaco-code-editor"
 import { TerminalPanel } from "./terminal-panel"
 import { CFSubmitModal } from "./cf-submit-modal"
 import { DEFAULT_TEMPLATES, LANGUAGE_OPTIONS, isLegacyDefaultTemplate } from "@/lib/code-templates"
@@ -157,7 +167,7 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
   // Language & Code State
   const [language, setLanguage] = useState<SupportedLanguage>("cpp")
   const [code, setCode] = useState<string>(DEFAULT_TEMPLATES.cpp)
-  const [fontSize, setFontSize] = useState<number>(14)
+  const editorRef = useRef<MonacoCodeEditorHandle>(null)
   const [leftPanelVisible, setLeftPanelVisible] = useState<boolean>(true)
 
   // Custom Testcases initialized from current problem
@@ -530,15 +540,16 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
             <span className="hidden sm:inline">Reset</span>
           </Button>
 
-          <select
-            value={fontSize}
-            onChange={(e) => setFontSize(Number(e.target.value))}
-            className="hidden rounded border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-muted-foreground focus:outline-none md:block"
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => editorRef.current?.formatCode()}
+            title="Auto-indent code (⇧⌥F) · Zoom font with ⌘/Ctrl + Scroll"
+            className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground"
           >
-            <option value={12}>12px</option>
-            <option value={14}>14px</option>
-            <option value={16}>16px</option>
-          </select>
+            <IndentIncrease className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Indent</span>
+          </Button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -665,10 +676,10 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
             )}
           >
             <MonacoCodeEditor
+              ref={editorRef}
               language={language}
               value={code}
               onChange={handleCodeChange}
-              fontSize={fontSize}
               onRun={handleRunCode}
               userSnippets={userSnippets}
             />
@@ -793,6 +804,33 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
               <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
                 ESC
               </kbd>
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border/40 bg-surface-1/50 p-2">
+              <span className="font-sans text-muted-foreground">Auto-Indent Code</span>
+              <div className="flex items-center gap-1">
+                <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
+                  ⇧
+                </kbd>
+                <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
+                  ⌥
+                </kbd>
+                <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
+                  F
+                </kbd>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border/40 bg-surface-1/50 p-2">
+              <span className="font-sans text-muted-foreground">Zoom Editor Font</span>
+              <div className="flex items-center gap-1">
+                <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
+                  ⌘ / Ctrl
+                </kbd>
+                <kbd className="rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-bold text-foreground">
+                  Scroll
+                </kbd>
+              </div>
             </div>
 
             <div className="flex items-center justify-between rounded-lg border border-border/40 bg-surface-1/50 p-2">
