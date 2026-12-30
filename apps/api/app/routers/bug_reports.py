@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
-from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,15 +10,19 @@ from app.database import get_db
 from app.middleware.auth import require_internal_key
 from app.models.bug_report import BugReport
 from app.models.user import User
+from app.redis import redis_client
 from app.schemas.bug_report import (
     BugReportCreate,
     BugReportListResponse,
     BugReportRead,
     BugReportStatusUpdate,
 )
-from app.services.email_service import EmailService
+from app.services.webhook_service import BugWebhookService
 
 logger = logging.getLogger(__name__)
+
+_BUG_REPORT_RATE_LIMIT = 5
+_BUG_REPORT_RATE_WINDOW_SECONDS = 3600
 
 router = APIRouter(
     prefix="/bug-reports",
@@ -29,10 +31,26 @@ router = APIRouter(
 )
 
 
+async def _enforce_bug_report_rate_limit(user_id: str) -> None:
+    key = f"ratelimit:bug_reports:{user_id}"
+    try:
+        count = await redis_client.incr(key)
+        if count == 1:
+            await redis_client.expire(key, _BUG_REPORT_RATE_WINDOW_SECONDS)
+        if count > _BUG_REPORT_RATE_LIMIT:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many bug reports submitted recently. Please try again later.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Redis rate limit check skipped for bug reports: %s", exc)
+
+
 @router.post("", response_model=BugReportRead, status_code=status.HTTP_201_CREATED)
 async def create_bug_report(
     payload: BugReportCreate,
-    request: Request,
     background_tasks: BackgroundTasks,
     user_id: str = Query(..., description="ID of the user filing the bug report"),
     db: AsyncSession = Depends(get_db),
@@ -48,12 +66,16 @@ async def create_bug_report(
             detail=f"User '{user_id}' not found",
         )
 
+    await _enforce_bug_report_rate_limit(user_id)
+
     bug_report = BugReport(
         user_id=user_id,
         title=payload.title.strip(),
         category=payload.category,
         description=payload.description.strip(),
-        reproduction_steps=payload.reproduction_steps.strip() if payload.reproduction_steps else None,
+        reproduction_steps=payload.reproduction_steps.strip()
+        if payload.reproduction_steps
+        else None,
         expected_behavior=payload.expected_behavior.strip() if payload.expected_behavior else None,
         actual_behavior=payload.actual_behavior.strip() if payload.actual_behavior else None,
         priority=payload.priority,
@@ -74,12 +96,8 @@ async def create_bug_report(
         bug_report.priority,
     )
 
-    screenshot_full_url = bug_report.screenshot_url
-    if bug_report.screenshot_url and bug_report.screenshot_url.startswith("/"):
-        screenshot_full_url = f"{str(request.base_url).rstrip('/')}{bug_report.screenshot_url}"
-
     background_tasks.add_task(
-        EmailService.send_bug_report_notification,
+        BugWebhookService.send_bug_report_alert,
         {
             "id": str(bug_report.id),
             "user_id": user_id,
@@ -93,7 +111,6 @@ async def create_bug_report(
             "expected_behavior": bug_report.expected_behavior,
             "actual_behavior": bug_report.actual_behavior,
             "screenshot_url": bug_report.screenshot_url,
-            "screenshot_full_url": screenshot_full_url,
             "environment_metadata": bug_report.environment_metadata or {},
         },
     )
@@ -103,10 +120,14 @@ async def create_bug_report(
 
 @router.get("", response_model=BugReportListResponse)
 async def list_bug_reports(
-    user_id: Optional[str] = Query(None, description="Filter by user ID"),
-    status: Optional[str] = Query(None, description="Filter by status (OPEN, IN_PROGRESS, FIXED, CLOSED)"),
-    priority: Optional[str] = Query(None, description="Filter by priority (LOW, MEDIUM, HIGH, CRITICAL)"),
-    category: Optional[str] = Query(None, description="Filter by category"),
+    user_id: str | None = Query(None, description="Filter by user ID"),
+    status: str | None = Query(
+        None, description="Filter by status (OPEN, IN_PROGRESS, FIXED, CLOSED)"
+    ),
+    priority: str | None = Query(
+        None, description="Filter by priority (LOW, MEDIUM, HIGH, CRITICAL)"
+    ),
+    category: str | None = Query(None, description="Filter by category"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
@@ -185,5 +206,10 @@ async def update_bug_report_status(
     await db.commit()
     await db.refresh(report)
 
-    logger.info("Updated bug report %s status to %s (priority=%s)", report_id, report.status, report.priority)
+    logger.info(
+        "Updated bug report %s status to %s (priority=%s)",
+        report_id,
+        report.status,
+        report.priority,
+    )
     return report

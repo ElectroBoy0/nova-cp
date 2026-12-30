@@ -1,7 +1,7 @@
 import io
+
 import pytest
 from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.mark.asyncio
@@ -133,12 +133,12 @@ async def test_list_bug_reports_and_filters(
     assert res.json()["total"] >= 2
 
     # Filter by priority
-    res_crit = await client.get(f"/api/v1/bug-reports?priority=CRITICAL", headers=internal_headers)
+    res_crit = await client.get("/api/v1/bug-reports?priority=CRITICAL", headers=internal_headers)
     assert res_crit.status_code == 200
     assert all(item["priority"] == "CRITICAL" for item in res_crit.json()["items"])
 
     # Filter by category
-    res_ui = await client.get(f"/api/v1/bug-reports?category=UI/UX", headers=internal_headers)
+    res_ui = await client.get("/api/v1/bug-reports?category=UI/UX", headers=internal_headers)
     assert res_ui.status_code == 200
     assert any(item["category"] == "UI/UX" for item in res_ui.json()["items"])
 
@@ -224,25 +224,32 @@ async def test_screenshot_upload_abstraction(
 
 
 @pytest.mark.asyncio
-async def test_bug_report_list_requires_internal_key(client: AsyncClient):
+async def test_bug_report_and_upload_require_internal_key(client: AsyncClient):
     res = await client.get("/api/v1/bug-reports")
     assert res.status_code == 401
 
+    png_bytes = b"\x89PNG\r\n\x1a\n"
+    upload_res = await client.post(
+        "/api/v1/uploads/screenshot",
+        files={"file": ("shot.png", io.BytesIO(png_bytes), "image/png")},
+    )
+    assert upload_res.status_code == 401
+
 
 @pytest.mark.asyncio
-async def test_bug_report_triggers_email_notification_background_task(
+async def test_bug_report_triggers_webhook_background_task_and_rate_limit(
     client: AsyncClient,
     internal_headers: dict[str, str],
     monkeypatch,
 ):
     from unittest.mock import AsyncMock
 
-    from app.services.email_service import EmailService
+    from app.services.webhook_service import BugWebhookService
 
     sync_res = await client.post(
         "/api/v1/users/sync",
         json={
-            "user_id": "bug-mail-user-1",
+            "user_id": "bug-webhook-user-1",
             "email": "reporter@example.com",
             "name": "Reporter One",
             "provider": "github",
@@ -253,7 +260,7 @@ async def test_bug_report_triggers_email_notification_background_task(
     user_id = sync_res.json()["id"]
 
     mock_send = AsyncMock(return_value=True)
-    monkeypatch.setattr(EmailService, "send_bug_report_notification", mock_send)
+    monkeypatch.setattr(BugWebhookService, "send_bug_report_alert", mock_send)
 
     res = await client.post(
         f"/api/v1/bug-reports?user_id={user_id}",
@@ -271,20 +278,45 @@ async def test_bug_report_triggers_email_notification_background_task(
     sent_payload = mock_send.await_args.args[0]
     assert sent_payload["reporter_email"] == "reporter@example.com"
     assert sent_payload["priority"] == "HIGH"
-    assert sent_payload["screenshot_full_url"].endswith("/static/uploads/screenshots/demo.png")
+
+    # Rate limit triggers cleanly after 5 reports in the window
+    for i in range(4):
+        ok_res = await client.post(
+            f"/api/v1/bug-reports?user_id={user_id}",
+            json={
+                "title": f"Extra report {i}",
+                "category": "Other",
+                "description": "Details",
+                "priority": "LOW",
+            },
+            headers=internal_headers,
+        )
+        assert ok_res.status_code == 201
+
+    limited_res = await client.post(
+        f"/api/v1/bug-reports?user_id={user_id}",
+        json={
+            "title": "Rate limited report",
+            "category": "Other",
+            "description": "Too many",
+            "priority": "LOW",
+        },
+        headers=internal_headers,
+    )
+    assert limited_res.status_code == 429
 
 
 @pytest.mark.asyncio
-async def test_email_service_resend_and_smtp(monkeypatch, tmp_path):
+async def test_bug_webhook_service_discord_and_slack(monkeypatch, tmp_path):
+    import json
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
     from app.config import settings
-    from app.services import email_service
-    from app.services.email_service import EmailService
+    from app.services import webhook_service
+    from app.services.webhook_service import BugWebhookService
 
-    # Create temporary fake screenshot under patched screenshot directory
-    monkeypatch.setattr(email_service, "_SCREENSHOT_DIR", tmp_path)
+    monkeypatch.setattr(webhook_service, "_SCREENSHOT_DIR", tmp_path)
     (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
     report = {
@@ -294,48 +326,48 @@ async def test_email_service_resend_and_smtp(monkeypatch, tmp_path):
         "reporter_email": "alice@example.com",
         "title": "Wrong rating badge",
         "category": "Analytics",
-        "priority": "MEDIUM",
+        "priority": "CRITICAL",
         "description": "Rating badge color looks off",
+        "reproduction_steps": "1. Open Analytics",
         "screenshot_url": "/static/uploads/screenshots/shot.png",
-        "screenshot_full_url": "https://novacp-api.onrender.com/static/uploads/screenshots/shot.png",
-        "environment_metadata": {"route": "/analytics"},
+        "environment_metadata": {"route": "/analytics", "browser": "Chrome", "os": "macOS"},
     }
 
-    # Unconfigured -> cleanly skips
-    monkeypatch.setattr(settings, "BUG_REPORT_NOTIFY_EMAIL", None)
-    assert await EmailService.send_bug_report_notification(report) is False
+    # Unconfigured -> skips cleanly
+    monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", None)
+    monkeypatch.setattr(settings, "SLACK_WEBHOOK_URL", None)
+    assert await BugWebhookService.send_bug_report_alert(report) is False
 
-    # Configured with Resend
-    monkeypatch.setattr(settings, "BUG_REPORT_NOTIFY_EMAIL", "owner@example.com")
-    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_123")
+    # Invalid host rejected safely
+    monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", "https://evil.example.com/hook")
+    assert await BugWebhookService.send_bug_report_alert(report) is False
+
+    # Discord multipart upload with attached screenshot
+    discord_hook = "https://discord.com/api/webhooks/123456/secret-token"
+    monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", discord_hook)
 
     fake_post = AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda: None))
     fake_async_client = MagicMock()
     fake_async_client.__aenter__ = AsyncMock(return_value=SimpleNamespace(post=fake_post))
     fake_async_client.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(email_service.httpx, "AsyncClient", lambda timeout=10.0: fake_async_client)
+    monkeypatch.setattr(
+        webhook_service.httpx, "AsyncClient", lambda timeout=10.0: fake_async_client
+    )
 
-    assert await EmailService.send_bug_report_notification(report) is True
+    assert await BugWebhookService.send_bug_report_alert(report) is True
     fake_post.assert_awaited_once()
-    resend_json = fake_post.await_args.kwargs["json"]
-    assert resend_json["to"] == ["owner@example.com"]
-    assert "[NovaCP Bug][MEDIUM]" in resend_json["subject"]
-    assert resend_json["attachments"][0]["filename"] == "shot.png"
+    call_kwargs = fake_post.await_args.kwargs
+    parsed_embed = json.loads(call_kwargs["data"]["payload_json"])["embeds"][0]
+    assert "[CRITICAL]" in parsed_embed["title"]
+    assert parsed_embed["image"]["url"] == "attachment://shot.png"
+    assert "files[0]" in call_kwargs["files"]
 
-    # Configured with SMTP (no Resend)
-    monkeypatch.setattr(settings, "RESEND_API_KEY", None)
-    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
-    monkeypatch.setattr(settings, "SMTP_PORT", 587)
-    monkeypatch.setattr(settings, "SMTP_USER", "bot@gmail.com")
-    monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-pass")
-
-    fake_smtp_server = MagicMock()
-    fake_smtp_ctx = MagicMock()
-    fake_smtp_ctx.__enter__ = MagicMock(return_value=fake_smtp_server)
-    fake_smtp_ctx.__exit__ = MagicMock(return_value=False)
-    monkeypatch.setattr(email_service.smtplib, "SMTP", lambda *args, **kwargs: fake_smtp_ctx)
-
-    assert await EmailService.send_bug_report_notification(report) is True
-    fake_smtp_server.starttls.assert_called_once()
-    fake_smtp_server.login.assert_called_once_with("bot@gmail.com", "app-pass")
-    fake_smtp_server.send_message.assert_called_once()
+    # Slack webhook
+    fake_post.reset_mock()
+    monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", None)
+    monkeypatch.setattr(
+        settings, "SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T00/B00/XXX"
+    )
+    assert await BugWebhookService.send_bug_report_alert(report) is True
+    fake_post.assert_awaited_once()
+    assert "*[CRITICAL] Wrong rating badge*" in fake_post.await_args.kwargs["json"]["text"]

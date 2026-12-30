@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-import os
-import uuid
 import logging
+import uuid
 from pathlib import Path
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+
+from app.middleware.auth import require_internal_key
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/uploads", tags=["uploads"])
+router = APIRouter(
+    prefix="/uploads",
+    tags=["uploads"],
+    dependencies=[Depends(require_internal_key)],
+)
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "uploads" / "screenshots"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
