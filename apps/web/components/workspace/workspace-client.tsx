@@ -5,7 +5,6 @@ import { useSearchParams, useRouter } from "next/navigation"
 import {
   Play,
   RotateCcw,
-  ExternalLink,
   Layers,
   Loader2,
   Keyboard,
@@ -21,12 +20,11 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { toast } from "sonner"
 import { ProblemPanel } from "./problem-panel"
 import { MonacoCodeEditor, type MonacoCodeEditorHandle } from "./monaco-code-editor"
 import { TerminalPanel } from "./terminal-panel"
-import { CFSubmitModal } from "./cf-submit-modal"
 import { DEFAULT_TEMPLATES, LANGUAGE_OPTIONS } from "@/lib/code-templates"
 import {
   getCanonicalProblemKey,
@@ -45,7 +43,7 @@ import { getProblemStatementDetails } from "@/lib/problem-statement-helper"
 import { useRunCode } from "@/lib/code-execution"
 import { useProblems, useProblem, useProblemStatement, useProblemSearch } from "@/hooks/use-problems"
 import { useSnippets } from "@/hooks/use-snippets"
-import { useUserProfile, useUpdateSettings } from "@/lib/users"
+import { useUserProfile } from "@/lib/users"
 import { ProblemSearchCombobox } from "./problem-search-combobox"
 import { SolveTimer } from "./solve-timer"
 import { recordSolveSession } from "@/lib/solve-history"
@@ -275,9 +273,52 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
   const [problemFontSize, setProblemFontSize] = useState<number>(15)
   const [isProblemMaximized, setIsProblemMaximized] = useState<boolean>(false)
 
-  // Codeforces submit modal
-  const [showCFSubmitModal, setShowCFSubmitModal] = useState(false)
-  const updateSettingsMutation = useUpdateSettings()
+  const externalSubmitInfo = useMemo(() => {
+    if (!currentProblem) return null
+    const isAtCoder = currentProblem.platform === "atcoder"
+    const href = isAtCoder
+      ? currentProblem.contest_code
+        ? `https://atcoder.jp/contests/${currentProblem.contest_code}/submit?taskScreenName=${
+            currentProblem.platform_problem_id?.startsWith("AC_")
+              ? currentProblem.platform_problem_id.slice(3)
+              : `${currentProblem.contest_code}_${currentProblem.index.toLowerCase()}`
+          }`
+        : currentProblem.url
+      : currentProblem.contest_id
+        ? `https://codeforces.com/contest/${currentProblem.contest_id}/submit/${currentProblem.index}`
+        : currentProblem.url
+
+    return {
+      isAtCoder,
+      href,
+      label: isAtCoder ? "Submit on AC" : "Submit on CF",
+    }
+  }, [currentProblem])
+
+  const handlePrepareExternalSubmit = useCallback(() => {
+    if (!currentProblem) return
+    const saved = loadTimerState(currentProblem.id)
+    const duration = saved?.elapsedSolvingSeconds || saved?.seconds || 0
+    recordSolveSession({
+      problemId: currentProblem.id,
+      problemName: currentProblem.name,
+      durationSeconds: duration,
+      startedAt: saved?.sessionStartedAt || new Date().toISOString(),
+      mode: saved?.mode || "count_up",
+      status: "submitted",
+      language,
+    })
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(code)
+        .then(() => {
+          toast.success("Code copied to clipboard — paste it on the submit page.")
+        })
+        .catch(() => {
+          // Clipboard write optional; external tab navigation proceeds
+        })
+    }
+  }, [currentProblem, code, language])
 
   // Load saved dimensions
   useEffect(() => {
@@ -695,55 +736,34 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
             </kbd>
           </Button>
 
-          {currentProblem &&
-            (currentProblem.platform === "atcoder" ? (
-              <Button
-                variant="outline"
-                size="sm"
-                asChild
-                className="hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:border-sky-500/60 hover:bg-surface-2 hover:text-sky-400 sm:flex"
+          {externalSubmitInfo && (
+            <Button
+              variant="outline"
+              size="sm"
+              asChild
+              className={cn(
+                "hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:bg-surface-2 sm:flex",
+                externalSubmitInfo.isAtCoder
+                  ? "hover:border-sky-500/60 hover:text-sky-400"
+                  : "hover:border-primary/60 hover:text-primary"
+              )}
+            >
+              <a
+                href={externalSubmitInfo.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handlePrepareExternalSubmit}
               >
-                <a
-                  href={
-                    currentProblem.contest_code
-                      ? `https://atcoder.jp/contests/${currentProblem.contest_code}/submit?taskScreenName=${
-                          currentProblem.platform_problem_id?.startsWith("AC_")
-                            ? currentProblem.platform_problem_id.slice(3)
-                            : `${currentProblem.contest_code}_${currentProblem.index.toLowerCase()}`
-                        }`
-                      : currentProblem.url
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Send className="h-3 w-3 text-sky-400" />
-                  <span>Submit on AC</span>
-                </a>
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const saved = loadTimerState(currentProblem.id)
-                  const duration = saved?.elapsedSolvingSeconds || saved?.seconds || 0
-                  recordSolveSession({
-                    problemId: currentProblem.id,
-                    problemName: currentProblem.name,
-                    durationSeconds: duration,
-                    startedAt: saved?.sessionStartedAt || new Date().toISOString(),
-                    mode: saved?.mode || "count_up",
-                    status: "submitted",
-                    language,
-                  })
-                  setShowCFSubmitModal(true)
-                }}
-                className="hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:border-primary/60 hover:bg-surface-2 hover:text-primary sm:flex"
-              >
-                <Send className="h-3 w-3 text-primary" />
-                <span>Submit on CF</span>
-              </Button>
-            ))}
+                <Send
+                  className={cn(
+                    "h-3 w-3",
+                    externalSubmitInfo.isAtCoder ? "text-sky-400" : "text-primary"
+                  )}
+                />
+                <span>{externalSubmitInfo.label}</span>
+              </a>
+            </Button>
+          )}
 
           <Button
             variant="ghost"
@@ -1000,47 +1020,6 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
           </div>
         </DialogContent>
       </Dialog>
-
-      {/* Codeforces Submit Modal */}
-      {currentProblem && (
-        <CFSubmitModal
-          isOpen={showCFSubmitModal}
-          onClose={() => setShowCFSubmitModal(false)}
-          problem={currentProblem}
-          code={code}
-          language={language}
-          userId={userId}
-          cfHandle={userProfile?.cf_handle?.handle}
-          savedCookie={userProfile?.custom_preferences?.cf_session_cookie}
-          onSaveCookie={(cookie) => {
-            if (userId) {
-              updateSettingsMutation.mutate({
-                userId,
-                settings: {
-                  custom_preferences: {
-                    ...(userProfile?.custom_preferences || {}),
-                    cf_session_cookie: cookie,
-                  },
-                },
-              })
-            }
-          }}
-          onAccepted={() => {
-            playSuccessSound()
-            const saved = loadTimerState(currentProblem.id)
-            const duration = saved?.elapsedSolvingSeconds || saved?.seconds || 0
-            recordSolveSession({
-              problemId: currentProblem.id,
-              problemName: currentProblem.name,
-              durationSeconds: duration,
-              startedAt: saved?.sessionStartedAt || new Date().toISOString(),
-              mode: saved?.mode || "count_up",
-              status: "solved",
-              language,
-            })
-          }}
-        />
-      )}
     </div>
   )
 }
