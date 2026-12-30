@@ -4,11 +4,12 @@ import logging
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.middleware.auth import require_internal_key
 from app.models.bug_report import BugReport
 from app.models.user import User
 from app.schemas.bug_report import (
@@ -17,15 +18,22 @@ from app.schemas.bug_report import (
     BugReportRead,
     BugReportStatusUpdate,
 )
+from app.services.email_service import EmailService
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/bug-reports", tags=["bug-reports"])
+router = APIRouter(
+    prefix="/bug-reports",
+    tags=["bug-reports"],
+    dependencies=[Depends(require_internal_key)],
+)
 
 
 @router.post("", response_model=BugReportRead, status_code=status.HTTP_201_CREATED)
 async def create_bug_report(
     payload: BugReportCreate,
+    request: Request,
+    background_tasks: BackgroundTasks,
     user_id: str = Query(..., description="ID of the user filing the bug report"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -64,6 +72,30 @@ async def create_bug_report(
         bug_report.title,
         user_id,
         bug_report.priority,
+    )
+
+    screenshot_full_url = bug_report.screenshot_url
+    if bug_report.screenshot_url and bug_report.screenshot_url.startswith("/"):
+        screenshot_full_url = f"{str(request.base_url).rstrip('/')}{bug_report.screenshot_url}"
+
+    background_tasks.add_task(
+        EmailService.send_bug_report_notification,
+        {
+            "id": str(bug_report.id),
+            "user_id": user_id,
+            "reporter_name": user.name,
+            "reporter_email": user.email,
+            "title": bug_report.title,
+            "category": bug_report.category,
+            "priority": bug_report.priority,
+            "description": bug_report.description,
+            "reproduction_steps": bug_report.reproduction_steps,
+            "expected_behavior": bug_report.expected_behavior,
+            "actual_behavior": bug_report.actual_behavior,
+            "screenshot_url": bug_report.screenshot_url,
+            "screenshot_full_url": screenshot_full_url,
+            "environment_metadata": bug_report.environment_metadata or {},
+        },
     )
 
     return bug_report

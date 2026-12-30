@@ -102,6 +102,22 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-2.0-flash-thinking-exp"
     REDIS_HINT_CACHE_TTL: int = 86400  # 24 hours
 
+    # ---- Email / Bug Report Notifications ----
+    BUG_REPORT_NOTIFY_EMAIL: str | None = None
+    RESEND_API_KEY: str | None = None
+    EMAIL_FROM: str = "NovaCP <onboarding@resend.dev>"
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+
+    @property
+    def bug_report_recipients(self) -> list[str]:
+        """Parse comma-separated BUG_REPORT_NOTIFY_EMAIL addresses."""
+        if not self.BUG_REPORT_NOTIFY_EMAIL:
+            return []
+        return [e.strip() for e in self.BUG_REPORT_NOTIFY_EMAIL.split(",") if e.strip()]
+
 
 # Singleton settings instance — import this everywhere
 settings = Settings()  # type: ignore[call-arg]

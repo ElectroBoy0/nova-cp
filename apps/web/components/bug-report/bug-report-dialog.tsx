@@ -385,7 +385,7 @@ export function BugReportDialog({ userId, open, onOpenChange }: BugReportDialogP
             <div className="space-y-1.5">
               <label className="flex items-center justify-between text-xs font-semibold text-foreground">
                 <span>Screenshot (optional)</span>
-                <span className="text-[10px] text-muted-foreground">PNG, JPG, WebP $\le$ 3MB</span>
+                <span className="text-[10px] text-muted-foreground">PNG, JPG, WebP ≤ 3MB</span>
               </label>
 
               {screenshotPreview ? (

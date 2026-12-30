@@ -221,3 +221,121 @@ async def test_screenshot_upload_abstraction(
         headers=internal_headers,
     )
     assert bad_res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_bug_report_list_requires_internal_key(client: AsyncClient):
+    res = await client.get("/api/v1/bug-reports")
+    assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_bug_report_triggers_email_notification_background_task(
+    client: AsyncClient,
+    internal_headers: dict[str, str],
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from app.services.email_service import EmailService
+
+    sync_res = await client.post(
+        "/api/v1/users/sync",
+        json={
+            "user_id": "bug-mail-user-1",
+            "email": "reporter@example.com",
+            "name": "Reporter One",
+            "provider": "github",
+        },
+        headers=internal_headers,
+    )
+    assert sync_res.status_code == 200
+    user_id = sync_res.json()["id"]
+
+    mock_send = AsyncMock(return_value=True)
+    monkeypatch.setattr(EmailService, "send_bug_report_notification", mock_send)
+
+    res = await client.post(
+        f"/api/v1/bug-reports?user_id={user_id}",
+        json={
+            "title": "Submit button glitch",
+            "category": "UI/UX",
+            "description": "Details here",
+            "priority": "HIGH",
+            "screenshot_url": "/static/uploads/screenshots/demo.png",
+        },
+        headers=internal_headers,
+    )
+    assert res.status_code == 201
+    mock_send.assert_awaited_once()
+    sent_payload = mock_send.await_args.args[0]
+    assert sent_payload["reporter_email"] == "reporter@example.com"
+    assert sent_payload["priority"] == "HIGH"
+    assert sent_payload["screenshot_full_url"].endswith("/static/uploads/screenshots/demo.png")
+
+
+@pytest.mark.asyncio
+async def test_email_service_resend_and_smtp(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config import settings
+    from app.services import email_service
+    from app.services.email_service import EmailService
+
+    # Create temporary fake screenshot under patched screenshot directory
+    monkeypatch.setattr(email_service, "_SCREENSHOT_DIR", tmp_path)
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    report = {
+        "id": "rep-1",
+        "user_id": "usr-1",
+        "reporter_name": "Alice",
+        "reporter_email": "alice@example.com",
+        "title": "Wrong rating badge",
+        "category": "Analytics",
+        "priority": "MEDIUM",
+        "description": "Rating badge color looks off",
+        "screenshot_url": "/static/uploads/screenshots/shot.png",
+        "screenshot_full_url": "https://novacp-api.onrender.com/static/uploads/screenshots/shot.png",
+        "environment_metadata": {"route": "/analytics"},
+    }
+
+    # Unconfigured -> cleanly skips
+    monkeypatch.setattr(settings, "BUG_REPORT_NOTIFY_EMAIL", None)
+    assert await EmailService.send_bug_report_notification(report) is False
+
+    # Configured with Resend
+    monkeypatch.setattr(settings, "BUG_REPORT_NOTIFY_EMAIL", "owner@example.com")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_123")
+
+    fake_post = AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda: None))
+    fake_async_client = MagicMock()
+    fake_async_client.__aenter__ = AsyncMock(return_value=SimpleNamespace(post=fake_post))
+    fake_async_client.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(email_service.httpx, "AsyncClient", lambda timeout=10.0: fake_async_client)
+
+    assert await EmailService.send_bug_report_notification(report) is True
+    fake_post.assert_awaited_once()
+    resend_json = fake_post.await_args.kwargs["json"]
+    assert resend_json["to"] == ["owner@example.com"]
+    assert "[NovaCP Bug][MEDIUM]" in resend_json["subject"]
+    assert resend_json["attachments"][0]["filename"] == "shot.png"
+
+    # Configured with SMTP (no Resend)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", None)
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USER", "bot@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-pass")
+
+    fake_smtp_server = MagicMock()
+    fake_smtp_ctx = MagicMock()
+    fake_smtp_ctx.__enter__ = MagicMock(return_value=fake_smtp_server)
+    fake_smtp_ctx.__exit__ = MagicMock(return_value=False)
+    monkeypatch.setattr(email_service.smtplib, "SMTP", lambda *args, **kwargs: fake_smtp_ctx)
+
+    assert await EmailService.send_bug_report_notification(report) is True
+    fake_smtp_server.starttls.assert_called_once()
+    fake_smtp_server.login.assert_called_once_with("bot@gmail.com", "app-pass")
+    fake_smtp_server.send_message.assert_called_once()
