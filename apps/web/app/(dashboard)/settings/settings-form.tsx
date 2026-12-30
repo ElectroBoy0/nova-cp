@@ -1819,50 +1819,6 @@ export function SettingsForm({ userId }: { userId: string }) {
               </div>
             </form>
           </div>
-
-          {/* Upcoming Platforms Grid */}
-          <div>
-            <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Upcoming Platforms
-            </h4>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {[
-                { name: "CodeChef", desc: "Star ratings & monthly challenges", code: "CC" },
-                { name: "LeetCode", desc: "Interview prep & weekly contests", code: "LC" },
-              ].map((p) => (
-                <div
-                  key={p.name}
-                  className="flex flex-col justify-between rounded-xl border border-border/40 bg-surface-1/40 p-4 opacity-70"
-                >
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-muted/60 font-mono text-[10px] font-bold text-muted-foreground">
-                          {p.code}
-                        </span>
-                        {p.name}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className="border-border/60 px-1.5 py-0 text-[10px] text-muted-foreground"
-                      >
-                        v2
-                      </Badge>
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">{p.desc}</p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled
-                    className="mt-3 h-7 w-full text-[11px]"
-                  >
-                    Available in v2
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       </TabsContent>
 
