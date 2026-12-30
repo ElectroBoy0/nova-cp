@@ -13,6 +13,7 @@ class Problem(UUIDMixin, TimestampMixin, Base):
     platform = Column(String(50), nullable=False, index=True)
     platform_problem_id = Column(String(100), nullable=False, unique=True, index=True)
     contest_id = Column(Integer, nullable=True, index=True)
+    contest_code = Column(String(64), nullable=True, index=True)
     index = Column(String(20), nullable=False)
     name = Column(String(255), nullable=False)
     rating = Column(Integer, nullable=True, index=True)

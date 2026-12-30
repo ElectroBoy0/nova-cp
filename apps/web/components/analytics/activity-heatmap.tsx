@@ -274,33 +274,42 @@ export function ActivityHeatmap({ userId }: ActivityHeatmapProps) {
 
             {selectedDayActivity && selectedDayActivity.problems.length > 0 ? (
               <div className="grid gap-3 md:grid-cols-3">
-                {selectedDayActivity.problems.map((prob, i) => (
-                  <a
-                    key={i}
-                    href={`https://codeforces.com/contest/${prob.contest_id}/problem/${prob.index}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="group flex flex-col rounded-xl border border-border/50 bg-surface-1 p-4 transition-all duration-200 hover:border-border hover:bg-surface-2"
-                  >
-                    <div className="mb-3 flex items-start justify-between gap-2">
-                      <span className="line-clamp-2 flex items-center gap-1.5 text-sm font-medium text-foreground transition-colors group-hover:text-primary">
-                        {prob.name}
-                      </span>
-                      {prob.rating && (
-                        <span className="shrink-0 rounded-full border border-border/40 bg-surface-2 px-2 py-0.5 text-xs font-bold text-muted-foreground transition-colors group-hover:border-primary/30 group-hover:text-primary">
-                          {prob.rating}
+                {selectedDayActivity.problems.map((prob, i) => {
+                  const isAc = prob.platform === "atcoder"
+                  const problemUrl =
+                    isAc && prob.contest_code
+                      ? `https://atcoder.jp/contests/${prob.contest_code}/tasks/${prob.contest_code}_${prob.index.toLowerCase()}`
+                      : `https://codeforces.com/contest/${prob.contest_id}/problem/${prob.index}`
+                  const displayCode =
+                    isAc && prob.contest_code
+                      ? `${prob.contest_code}_${prob.index.toLowerCase()}`
+                      : `${prob.contest_id ?? ""}${prob.index}`
+
+                  return (
+                    <a
+                      key={i}
+                      href={problemUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="group flex flex-col rounded-xl border border-border/50 bg-surface-1 p-4 transition-all duration-200 hover:border-border hover:bg-surface-2"
+                    >
+                      <div className="mb-3 flex items-start justify-between gap-2">
+                        <span className="line-clamp-2 flex items-center gap-1.5 text-sm font-medium text-foreground transition-colors group-hover:text-primary">
+                          {prob.name}
                         </span>
-                      )}
-                    </div>
-                    <div className="mt-auto flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        {prob.contest_id}
-                        {prob.index}
-                      </span>
-                      <ExternalLink className="h-3.5 w-3.5 -translate-x-2 opacity-0 transition-opacity group-hover:translate-x-0 group-hover:opacity-100" />
-                    </div>
-                  </a>
-                ))}
+                        {prob.rating && (
+                          <span className="shrink-0 rounded-full border border-border/40 bg-surface-2 px-2 py-0.5 text-xs font-bold text-muted-foreground transition-colors group-hover:border-primary/30 group-hover:text-primary">
+                            {prob.rating}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-auto flex items-center justify-between text-xs text-muted-foreground">
+                        <span>{displayCode}</span>
+                        <ExternalLink className="h-3.5 w-3.5 -translate-x-2 opacity-0 transition-opacity group-hover:translate-x-0 group-hover:opacity-100" />
+                      </div>
+                    </a>
+                  )
+                })}
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/60 bg-surface-1/50 p-8">

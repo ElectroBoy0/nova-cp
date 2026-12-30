@@ -20,6 +20,7 @@ import type {
 
 export function useProblemSearch(params: {
   q: string
+  platform?: string
   limit?: number
   offset?: number
   userId?: string

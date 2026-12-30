@@ -125,8 +125,11 @@ Otherwise, output two integers $l$ and $r$ ($1 \\le l \\le r \\le n$) denoting t
  * algorithmic invariants, and sample testcases based on the problem's metadata, tags, and rating.
  */
 export function getProblemStatementDetails(problem: Problem): ProblemStatementDetails {
-  const { name, contest_id, index, rating = 1200, tags = [] } = problem
-  const problemCode = `${contest_id || ""}${index}`.toUpperCase()
+  const { name, platform, contest_id, contest_code, index, rating = 1200, tags = [] } = problem
+  const problemCode =
+    platform === "atcoder" && contest_code
+      ? `${contest_code}_${index.toLowerCase()}`
+      : `${contest_id || ""}${index}`.toUpperCase()
 
   if (CURATED_PROBLEMS[problemCode]) {
     const curated = CURATED_PROBLEMS[problemCode]

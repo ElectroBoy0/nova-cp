@@ -9,8 +9,9 @@ import { ChevronLeft, ChevronRight } from "lucide-react"
 
 export function ProblemsClient({ userId }: { userId?: string }) {
   const [filters, setFilters] = useState({
+    platform: "all",
     search: "",
-    minRating: 800,
+    minRating: 0,
     maxRating: 3500,
     tags: "",
   })
@@ -18,9 +19,10 @@ export function ProblemsClient({ userId }: { userId?: string }) {
   const limit = 50
 
   const { data, isLoading } = useProblems({
+    platform: filters.platform === "all" ? undefined : filters.platform,
     search: filters.search,
-    min_rating: filters.minRating,
-    max_rating: filters.maxRating,
+    min_rating: filters.minRating > 0 ? filters.minRating : undefined,
+    max_rating: filters.maxRating < 3500 ? filters.maxRating : undefined,
     tags: filters.tags,
     limit,
     offset: page * limit,

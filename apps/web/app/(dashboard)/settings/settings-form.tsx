@@ -7,6 +7,9 @@ import {
   useUserDashboard,
   useLinkHandle,
   useDelinkHandle,
+  useLinkAtCoderHandle,
+  useSyncAtCoderHandle,
+  useDelinkAtCoderHandle,
   useUpdateSettings,
   useGenerateVerificationToken,
   useTriggerTestNotification,
@@ -196,11 +199,16 @@ export function SettingsForm({ userId }: { userId: string }) {
 
   const linkMutation = useLinkHandle()
   const delinkMutation = useDelinkHandle()
+  const linkAtCoderMutation = useLinkAtCoderHandle()
+  const syncAtCoderMutation = useSyncAtCoderHandle()
+  const delinkAtCoderMutation = useDelinkAtCoderHandle()
   const updateSettingsMutation = useUpdateSettings()
   const generateTokenMutation = useGenerateVerificationToken()
   const triggerTestNotifMutation = useTriggerTestNotification()
 
   const [showDelinkConfirm, setShowDelinkConfirm] = useState(false)
+  const [acHandleInput, setAcHandleInput] = useState("")
+  const [showAcDelinkConfirm, setShowAcDelinkConfirm] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Active Tab synchronized with URL query params (?tab=notifications, etc.)
@@ -560,6 +568,9 @@ export function SettingsForm({ userId }: { userId: string }) {
   const hasHandle = !!user.cf_handle
   const cf = user.cf_handle
   const currentHandle = cf?.handle ?? ""
+  const hasAtCoderHandle = !!user.atcoder_handle
+  const ac = user.atcoder_handle
+  const currentAtCoderHandle = ac?.handle ?? ""
   const nextRankInfo = getNextRankProgress(cf?.rating)
 
   const handleStartVerification = (e: React.FormEvent) => {
@@ -633,6 +644,60 @@ export function SettingsForm({ userId }: { userId: string }) {
           toast.error(
             err?.response?.data?.detail || err?.message || "Failed to disconnect account."
           )
+        },
+      }
+    )
+  }
+
+  const getApiErrorMessage = (err: unknown, fallback: string) => {
+    const e = err as { response?: { data?: { detail?: string } }; message?: string }
+    return e?.response?.data?.detail || e?.message || fallback
+  }
+
+  const handleLinkAtCoder = (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = acHandleInput.trim()
+    if (!clean) return
+    linkAtCoderMutation.mutate(
+      { userId, handle: clean },
+      {
+        onSuccess: () => {
+          setAcHandleInput("")
+          toast.success(`AtCoder handle @${clean} linked! Initial sync started.`)
+        },
+        onError: (err: unknown) => {
+          toast.error(getApiErrorMessage(err, "Failed to link AtCoder handle."))
+        },
+      }
+    )
+  }
+
+  const handleManualAtCoderSync = () => {
+    if (!currentAtCoderHandle) return
+    syncAtCoderMutation.mutate(
+      { userId },
+      {
+        onSuccess: () => {
+          toast.success("AtCoder submission sync queued!")
+        },
+        onError: (err: unknown) => {
+          toast.error(getApiErrorMessage(err, "Failed to queue AtCoder sync."))
+        },
+      }
+    )
+  }
+
+  const handleDelinkAtCoder = () => {
+    delinkAtCoderMutation.mutate(
+      { userId },
+      {
+        onSuccess: () => {
+          setShowAcDelinkConfirm(false)
+          setAcHandleInput("")
+          toast.success("AtCoder handle disconnected successfully.")
+        },
+        onError: (err: unknown) => {
+          toast.error(getApiErrorMessage(err, "Failed to disconnect AtCoder handle."))
         },
       }
     )
@@ -1598,6 +1663,165 @@ export function SettingsForm({ userId }: { userId: string }) {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* AtCoder Platform Panel */}
+          <div className="space-y-5 rounded-xl border border-border/60 bg-surface-1/70 p-5">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-500/20 bg-sky-500/10 font-mono text-sm font-bold text-sky-400">
+                  AC
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-sm font-semibold text-foreground">AtCoder</h4>
+                    {hasAtCoderHandle ? (
+                      <span className="flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"></span>{" "}
+                        Connected
+                      </span>
+                    ) : (
+                      <span className="rounded-full border border-border bg-muted/30 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        Not Linked
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {hasAtCoderHandle
+                      ? `Handle: @${currentAtCoderHandle}${ac?.rating != null ? ` • Rating ${ac.rating}` : ""}`
+                      : "Connect your AtCoder handle to track ABC/ARC/AGC submissions"}
+                  </p>
+                </div>
+              </div>
+
+              {hasAtCoderHandle && (
+                <div className="flex items-center gap-2">
+                  <div className="hidden text-right text-xs sm:block">
+                    <p className="text-[11px] text-muted-foreground">
+                      Last sync:{" "}
+                      <span className="font-medium text-foreground">
+                        {formatRelativeTime(ac?.last_synced_at)}
+                      </span>
+                    </p>
+                    <p className="text-[10px] capitalize text-muted-foreground/80">
+                      Status: {ac?.sync_status}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 text-xs"
+                    disabled={
+                      syncAtCoderMutation.isPending ||
+                      delinkAtCoderMutation.isPending ||
+                      ac?.sync_status === "syncing"
+                    }
+                    onClick={handleManualAtCoderSync}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        ac?.sync_status === "syncing" || syncAtCoderMutation.isPending
+                          ? "animate-spin"
+                          : ""
+                      }`}
+                    />
+                    {ac?.sync_status === "syncing" || syncAtCoderMutation.isPending
+                      ? "Syncing"
+                      : "Sync Now"}
+                  </Button>
+
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 border-destructive/30 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={delinkAtCoderMutation.isPending || linkAtCoderMutation.isPending}
+                    onClick={() => setShowAcDelinkConfirm((prev) => !prev)}
+                  >
+                    <Unlink className="h-3.5 w-3.5" /> Delink
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {showAcDelinkConfirm && hasAtCoderHandle && (
+              <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 duration-300 animate-in fade-in">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+                  <div className="flex-1 space-y-2">
+                    <p className="text-xs font-medium text-foreground">
+                      Disconnect AtCoder handle <strong>@{currentAtCoderHandle}</strong>?
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      This removes synced AtCoder submissions and rating history. Your Codeforces
+                      data will stay intact.
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={delinkAtCoderMutation.isPending}
+                        onClick={handleDelinkAtCoder}
+                      >
+                        {delinkAtCoderMutation.isPending ? "Disconnecting..." : "Yes, Disconnect"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => setShowAcDelinkConfirm(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleLinkAtCoder}
+              className="space-y-3 border-t border-border/40 pt-3"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <div className="flex-1">
+                  <label htmlFor="ac-handle-input" className="sr-only">
+                    AtCoder Handle
+                  </label>
+                  <input
+                    id="ac-handle-input"
+                    type="text"
+                    value={acHandleInput}
+                    onChange={(e) => setAcHandleInput(e.target.value)}
+                    placeholder={
+                      hasAtCoderHandle
+                        ? `Update AtCoder handle (current: ${currentAtCoderHandle})`
+                        : "Enter your AtCoder handle (e.g. tourist, chokudai)"
+                    }
+                    className="h-9 w-full rounded-lg border border-border/80 bg-surface-1 px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={linkAtCoderMutation.isPending || !acHandleInput.trim()}
+                  className="h-9 gap-1.5 text-xs"
+                >
+                  {linkAtCoderMutation.isPending ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Linking...
+                    </>
+                  ) : (
+                    <>
+                      <LinkIcon className="h-3.5 w-3.5" />{" "}
+                      {hasAtCoderHandle ? "Update Handle" : "Connect AtCoder"}
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
           </div>
 
           {/* Direct Codeforces Submission Session Configuration */}

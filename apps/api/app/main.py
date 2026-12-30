@@ -67,6 +67,50 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
                         ALTER TABLE user_analytics 
                         ADD COLUMN IF NOT EXISTS verdict_distribution JSON DEFAULT '{}'::json NOT NULL;
                     """))
+                    await conn.execute(text("""
+                        ALTER TABLE problems
+                        ADD COLUMN IF NOT EXISTS contest_code VARCHAR(64);
+                    """))
+                    await conn.execute(text("""
+                        CREATE INDEX IF NOT EXISTS ix_problems_contest_code
+                        ON problems (contest_code);
+                    """))
+                    await conn.execute(text("""
+                        ALTER TABLE submissions
+                        ADD COLUMN IF NOT EXISTS platform VARCHAR(32) DEFAULT 'codeforces' NOT NULL;
+                    """))
+                    await conn.execute(text("""
+                        ALTER TABLE submissions
+                        ADD COLUMN IF NOT EXISTS external_submission_id VARCHAR(100);
+                    """))
+                    await conn.execute(text("""
+                        ALTER TABLE submissions
+                        ADD COLUMN IF NOT EXISTS contest_code VARCHAR(64);
+                    """))
+                    await conn.execute(text("""
+                        ALTER TABLE submissions
+                        ADD COLUMN IF NOT EXISTS platform_problem_id VARCHAR(100);
+                    """))
+                    await conn.execute(text("""
+                        ALTER TABLE submissions
+                        ALTER COLUMN cf_submission_id DROP NOT NULL;
+                    """))
+                    await conn.execute(text("""
+                        CREATE INDEX IF NOT EXISTS ix_submissions_platform
+                        ON submissions (platform);
+                    """))
+                    await conn.execute(text("""
+                        CREATE INDEX IF NOT EXISTS ix_submissions_platform_problem_id
+                        ON submissions (platform_problem_id);
+                    """))
+                    await conn.execute(text("""
+                        CREATE INDEX IF NOT EXISTS ix_submissions_user_platform
+                        ON submissions (user_id, platform);
+                    """))
+                    await conn.execute(text("""
+                        CREATE UNIQUE INDEX IF NOT EXISTS uq_submissions_platform_ext_id
+                        ON submissions (platform, external_submission_id);
+                    """))
                     # Purge historical duplicate unread sync_status notifications, keeping only the newest 1 per user
                     await conn.execute(text("""
                         DELETE FROM notifications 

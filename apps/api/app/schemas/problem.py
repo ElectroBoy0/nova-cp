@@ -7,6 +7,7 @@ class ProblemRead(BaseModel):
     platform: str
     platform_problem_id: str
     contest_id: int | None
+    contest_code: str | None = None
     index: str
     name: str
     rating: int | None
@@ -30,6 +31,7 @@ class ProblemSearchResult(BaseModel):
     platform: str
     platform_problem_id: str
     contest_id: int | None
+    contest_code: str | None = None
     index: str
     name: str
     title: str

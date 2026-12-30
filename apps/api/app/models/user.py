@@ -3,7 +3,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -42,6 +53,12 @@ class User(Base, UUIDMixin, TimestampMixin):
     # Relationships
     cf_handle: Mapped[CFHandle | None] = relationship(
         "CFHandle",
+        back_populates="user",
+        uselist=False,  # One-to-one
+        cascade="all, delete-orphan",
+    )
+    atcoder_handle: Mapped[AtCoderHandle | None] = relationship(
+        "AtCoderHandle",
         back_populates="user",
         uselist=False,  # One-to-one
         cascade="all, delete-orphan",
@@ -121,3 +138,46 @@ class CFHandle(Base, UUIDMixin, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<CFHandle id={self.id!r} handle={self.handle!r} rating={self.rating}>"
+
+
+# -------------------------------------------------------
+# AtCoderHandle
+# A user's linked AtCoder handle.
+# -------------------------------------------------------
+
+
+class AtCoderHandle(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "atcoder_handles"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    handle: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rank: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    max_rank: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    rating_history: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+
+    sync_status: Mapped[str] = mapped_column(
+        String(20),
+        default="pending",
+        server_default="pending",
+        nullable=False,
+    )
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    last_submission_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    user: Mapped[User] = relationship("User", back_populates="atcoder_handle")
+
+    def __repr__(self) -> str:
+        return f"<AtCoderHandle id={self.id!r} handle={self.handle!r} rating={self.rating}>"

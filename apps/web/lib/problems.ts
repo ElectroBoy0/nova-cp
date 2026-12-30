@@ -37,12 +37,14 @@ export async function getProblems(params: {
 
 export async function searchProblems(params: {
   q: string
+  platform?: string
   limit?: number
   offset?: number
   userId?: string
 }): Promise<import("@/types/problems").ProblemSearchResponse> {
   const searchParams = new URLSearchParams()
   if (params.q) searchParams.append("q", params.q)
+  if (params.platform && params.platform !== "all") searchParams.append("platform", params.platform)
   if (params.limit !== undefined) searchParams.append("limit", params.limit.toString())
   if (params.offset !== undefined) searchParams.append("offset", params.offset.toString())
   if (params.userId) searchParams.append("user_id", params.userId)
@@ -81,7 +83,9 @@ export async function submitHintFeedback(
 
 export interface ProblemStatementResponse {
   problem_id: string
-  contest_id: number
+  platform?: string
+  contest_id: number | null
+  contest_code?: string | null
   index: string
   name: string
   rating: number | null

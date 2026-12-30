@@ -107,8 +107,14 @@ export function useUserProfile(userId: string | undefined) {
     queryFn: () => fetchUserProfile(userId!),
     enabled: !!userId,
     refetchInterval: (query) => {
-      const status = query.state.data?.cf_handle?.sync_status
-      return status === "syncing" || status === "pending" ? 2500 : false
+      const cfStatus = query.state.data?.cf_handle?.sync_status
+      const acStatus = query.state.data?.atcoder_handle?.sync_status
+      return cfStatus === "syncing" ||
+        cfStatus === "pending" ||
+        acStatus === "syncing" ||
+        acStatus === "pending"
+        ? 2500
+        : false
     },
   })
 }
@@ -233,5 +239,67 @@ export function useUserDashboard(userId: string | undefined) {
     queryFn: () => fetchUserDashboard(userId!),
     enabled: !!userId,
     retry: false,
+  })
+}
+
+export async function linkAtCoderHandle(userId: string, handle: string): Promise<UserProfile> {
+  return apiClient.post<UserProfile>(`/api/v1/users/${userId}/atcoder-handle`, { handle })
+}
+
+export async function syncAtCoderHandle(
+  userId: string
+): Promise<{ status: string; handle: string }> {
+  return apiClient.post<{ status: string; handle: string }>(
+    `/api/v1/users/${userId}/atcoder-handle/sync`,
+    {}
+  )
+}
+
+export async function delinkAtCoderHandle(userId: string): Promise<UserProfile> {
+  return apiClient.delete<UserProfile>(`/api/v1/users/${userId}/atcoder-handle`)
+}
+
+export function useLinkAtCoderHandle() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ userId, handle }: { userId: string; handle: string }) =>
+      linkAtCoderHandle(userId, handle),
+    onSuccess: (updatedUser, { userId }) => {
+      queryClient.setQueryData(userKeys.profile(userId), updatedUser)
+      queryClient.invalidateQueries({ queryKey: userKeys.profile(userId) })
+      queryClient.invalidateQueries({ queryKey: analyticsKeys.dashboard(userId) })
+      queryClient.invalidateQueries({ queryKey: ["activity", userId] })
+      queryClient.invalidateQueries({ queryKey: ["problemSearch"] })
+    },
+  })
+}
+
+export function useSyncAtCoderHandle() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ userId }: { userId: string }) => syncAtCoderHandle(userId),
+    onSuccess: (_, { userId }) => {
+      queryClient.invalidateQueries({ queryKey: userKeys.profile(userId) })
+      queryClient.invalidateQueries({ queryKey: analyticsKeys.dashboard(userId) })
+      queryClient.invalidateQueries({ queryKey: ["activity", userId] })
+      queryClient.invalidateQueries({ queryKey: ["problemSearch"] })
+    },
+  })
+}
+
+export function useDelinkAtCoderHandle() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ userId }: { userId: string }) => delinkAtCoderHandle(userId),
+    onSuccess: (updatedUser, { userId }) => {
+      queryClient.setQueryData(userKeys.profile(userId), updatedUser)
+      queryClient.invalidateQueries({ queryKey: userKeys.profile(userId) })
+      queryClient.invalidateQueries({ queryKey: analyticsKeys.dashboard(userId) })
+      queryClient.invalidateQueries({ queryKey: ["activity", userId] })
+      queryClient.invalidateQueries({ queryKey: ["problemSearch"] })
+    },
   })
 }

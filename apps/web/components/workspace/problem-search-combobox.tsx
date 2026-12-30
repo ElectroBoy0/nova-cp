@@ -101,13 +101,18 @@ export function ProblemSearchCombobox({
     try {
       const probId = currentProblem.contest_id
         ? `${currentProblem.contest_id}${currentProblem.index}`
-        : currentProblem.index
+        : currentProblem.platform_problem_id?.startsWith("AC_")
+          ? currentProblem.platform_problem_id.slice(3)
+          : currentProblem.contest_code
+            ? `${currentProblem.contest_code}_${currentProblem.index.toLowerCase()}`
+            : currentProblem.index
       const entry: ProblemSearchResult = {
         id: probId,
         problem_id: currentProblem.id,
         platform: currentProblem.platform,
         platform_problem_id: currentProblem.platform_problem_id,
         contest_id: currentProblem.contest_id,
+        contest_code: currentProblem.contest_code,
         index: currentProblem.index,
         name: currentProblem.name,
         title: currentProblem.name,
@@ -165,7 +170,11 @@ export function ProblemSearchCombobox({
   const currentProbDisplayId = currentProblem
     ? currentProblem.contest_id
       ? `${currentProblem.contest_id}${currentProblem.index}`
-      : currentProblem.index
+      : currentProblem.platform_problem_id?.startsWith("AC_")
+        ? currentProblem.platform_problem_id.slice(3)
+        : currentProblem.contest_code
+          ? `${currentProblem.contest_code}_${currentProblem.index.toLowerCase()}`
+          : currentProblem.index
     : "—"
 
   const currentMeta = getRatingBadgeColor(currentProblem?.rating)
@@ -208,7 +217,7 @@ export function ProblemSearchCombobox({
       {/* Search Modal Dialog */}
       <CommandDialog open={open} onOpenChange={setOpen}>
         <CommandInput
-          placeholder="Search 10,000+ problems by ID (2041G), title, tag (dp), or rating (1600)..."
+          placeholder="Search problems by ID (2041G, abc350_d), title, tag (dp), or rating..."
           value={searchQuery}
           onValueChange={setSearchQuery}
         />
@@ -217,7 +226,7 @@ export function ProblemSearchCombobox({
           {isLoading && (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>Searching Codeforces problemset...</span>
+              <span>Searching problemsets...</span>
             </div>
           )}
 
@@ -227,7 +236,7 @@ export function ProblemSearchCombobox({
               <span className="font-semibold text-foreground">&quot;{debouncedQuery}&quot;</span>.
               <br />
               <span className="mt-1 block text-[11px] text-muted-foreground/70">
-                Try searching by contest ID (e.g., 2041G), problem name, tag, or rating.
+                Try searching by ID (2041G, abc350_d), problem name, tag, or rating.
               </span>
             </CommandEmpty>
           )}
@@ -237,20 +246,32 @@ export function ProblemSearchCombobox({
             <CommandGroup heading={`Search Results (${results.length})`}>
               {results.map((prob) => {
                 const meta = getRatingBadgeColor(prob.rating)
+                const isAtCoder = prob.platform === "atcoder"
                 const isCurrent =
                   currentProblem &&
                   (prob.problem_id === currentProblem.id ||
-                    (prob.contest_id === currentProblem.contest_id &&
+                    prob.platform_problem_id === currentProblem.platform_problem_id ||
+                    (prob.contest_id !== null &&
+                      prob.contest_id === currentProblem.contest_id &&
                       prob.index === currentProblem.index))
 
                 return (
                   <CommandItem
-                    key={`${prob.contest_id}_${prob.index}_${prob.problem_id}`}
+                    key={`${prob.platform_problem_id}_${prob.problem_id}`}
                     value={`${prob.id} ${prob.title} ${prob.rating || ""} ${prob.tags.join(" ")}`}
                     onSelect={() => handleSelect(prob)}
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-xs transition-colors hover:bg-surface-2"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                          isAtCoder
+                            ? "bg-sky-500/15 text-sky-400"
+                            : "bg-primary/15 text-primary"
+                        }`}
+                      >
+                        {isAtCoder ? "AC" : "CF"}
+                      </span>
                       <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground">
                         {prob.id}
                       </span>

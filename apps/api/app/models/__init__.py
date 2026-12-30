@@ -14,12 +14,13 @@ from app.models.problem import Problem, RecommendationFeedback
 from app.models.snippet import Snippet, SnippetFavorite
 from app.models.submission import Submission
 from app.models.upsolve import UpsolveItem
-from app.models.user import CFHandle, User
+from app.models.user import AtCoderHandle, CFHandle, User
 
 __all__ = [
     "Contest",
     "User",
     "CFHandle",
+    "AtCoderHandle",
     "UUIDMixin",
     "TimestampMixin",
     "Submission",

@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.database import get_session_factory
-from app.models.user import CFHandle
+from app.models.user import AtCoderHandle, CFHandle
 from app.redis import redis_client
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,15 @@ class TaskScheduler:
             await contest_service.sync_all()
 
             problem_service = ProblemService(db)
-            await problem_service.sync_all_problems()
+            try:
+                await problem_service.sync_all_problems()
+            except Exception as e:
+                logger.error("Scheduled Codeforces problem sync failed: %s", e)
+
+            try:
+                await problem_service.sync_atcoder_problems()
+            except Exception as e:
+                logger.error("Scheduled AtCoder problem sync failed: %s", e)
 
     async def _sync_active_users(self) -> None:
         from app.services.sync_service import SyncService
@@ -89,9 +97,6 @@ class TaskScheduler:
             # Sync users whose last_synced_at is older than 60 minutes
             threshold = datetime.now(UTC) - timedelta(minutes=60)
 
-            # Note: In a real large-scale production app, we would paginate this
-            # or use a queue, but since this is an early version, we can fetch
-            # a limited batch of users who need syncing.
             stmt = select(CFHandle).where(
                 (CFHandle.last_synced_at < threshold) | (CFHandle.last_synced_at.is_(None))
             ).limit(50)
@@ -99,16 +104,35 @@ class TaskScheduler:
             result = await db.execute(stmt)
             handles = result.scalars().all()
 
-            if not handles:
-                logger.info("No active users need syncing right now.")
-                return
-
             sync_service = SyncService(db)
-            for handle in handles:
-                try:
-                    await sync_service.run_full_sync(handle.user_id, handle.handle)
-                except Exception as e:
-                    logger.error(f"Failed to background sync user {handle.user_id}: {e}")
+            if not handles:
+                logger.info("No active CF users need syncing right now.")
+            else:
+                for handle in handles:
+                    try:
+                        await sync_service.run_full_sync(handle.user_id, handle.handle)
+                    except Exception as e:
+                        logger.error(f"Failed to background sync user {handle.user_id}: {e}")
+
+            ac_stmt = select(AtCoderHandle).where(
+                (AtCoderHandle.last_synced_at < threshold)
+                | (AtCoderHandle.last_synced_at.is_(None))
+            ).limit(50)
+            ac_result = await db.execute(ac_stmt)
+            ac_handles = ac_result.scalars().all()
+
+            if not ac_handles:
+                logger.info("No active AtCoder users need syncing right now.")
+            else:
+                for ac_handle in ac_handles:
+                    try:
+                        await sync_service.run_atcoder_sync(ac_handle.user_id, ac_handle.handle)
+                    except Exception as e:
+                        logger.error(
+                            "Failed to background AtCoder sync user %s: %s",
+                            ac_handle.user_id,
+                            e,
+                        )
 
     # --- Lifecycle ---
 

@@ -34,7 +34,10 @@ class CompareService:
         stmt_analytics = select(UserAnalytics).where(UserAnalytics.user_id == user_id)
         user_analytics = (await self.db.execute(stmt_analytics)).scalar_one_or_none()
 
-        stmt_subs = select(Submission).where(Submission.user_id == user_id)
+        stmt_subs = select(Submission).where(
+            Submission.user_id == user_id,
+            Submission.platform == "codeforces",
+        )
         user_subs = list((await self.db.execute(stmt_subs)).scalars().all())
 
         user_solved_keys = {

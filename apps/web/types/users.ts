@@ -1,10 +1,12 @@
 export interface RatingHistoryItem {
   contest_id?: number
-  contest_name?: string
+  contest_code?: string | null
+  contest_name?: string | null
   old_rating?: number
   new_rating?: number
   rank?: number
-  time?: number
+  performance?: number | null
+  time?: number | null
 }
 
 export interface CFHandle {
@@ -18,6 +20,20 @@ export interface CFHandle {
   last_synced_at: string | null
   created_at: string
   rating_history?: (number | RatingHistoryItem)[] | null
+}
+
+export interface AtCoderHandle {
+  id: string
+  handle: string
+  rating: number | null
+  max_rating: number | null
+  rank: string | null
+  max_rank: string | null
+  last_submission_epoch: number
+  sync_status: string
+  last_synced_at: string | null
+  created_at: string
+  rating_history?: RatingHistoryItem[] | null
 }
 
 export interface UserCustomPreferences {
@@ -76,6 +92,7 @@ export interface UserProfile {
   created_at: string
   updated_at: string
   cf_handle: CFHandle | null
+  atcoder_handle?: AtCoderHandle | null
 }
 
 export interface UserAnalytics {
@@ -98,7 +115,9 @@ export interface UserAnalytics {
 
 export interface ProblemRef {
   name: string
+  platform?: string
   contest_id: number | null
+  contest_code?: string | null
   index: string
   rating: number | null
 }

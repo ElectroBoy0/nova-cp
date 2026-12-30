@@ -66,12 +66,33 @@ export function ProblemTable({ problems, isLoading, userId }: ProblemTableProps)
           </TableRow>
         </TableHeader>
         <TableBody>
-          {problems.map((problem, i) => (
-            <TableRow key={`${problem.platform || "cf"}-${problem.id || i}-${i}`}>
-              <TableCell className="font-medium text-muted-foreground">
-                {problem.contest_id}
-                {problem.index}
-              </TableCell>
+          {problems.map((problem, i) => {
+            const isAtCoder = problem.platform === "atcoder"
+            const displayId = problem.contest_id
+              ? `${problem.contest_id}${problem.index}`
+              : problem.platform_problem_id?.startsWith("AC_")
+                ? problem.platform_problem_id.slice(3)
+                : problem.contest_code
+                  ? `${problem.contest_code}_${problem.index.toLowerCase()}`
+                  : problem.index
+            const solveId = problem.contest_id || isAtCoder ? displayId : problem.id
+
+            return (
+              <TableRow key={`${problem.platform || "cf"}-${problem.id || i}-${i}`}>
+                <TableCell className="font-mono text-xs font-medium text-muted-foreground">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`rounded px-1 py-0.5 text-[9px] font-bold uppercase ${
+                        isAtCoder
+                          ? "bg-sky-500/15 text-sky-400"
+                          : "bg-primary/15 text-primary"
+                      }`}
+                    >
+                      {isAtCoder ? "AC" : "CF"}
+                    </span>
+                    <span>{displayId}</span>
+                  </div>
+                </TableCell>
               <TableCell>
                 <div className="font-medium">{problem.name}</div>
               </TableCell>
@@ -121,7 +142,7 @@ export function ProblemTable({ problems, isLoading, userId }: ProblemTableProps)
                     <NotebookPen className="h-3.5 w-3.5" />
                   </Button>
                   <Link
-                    href={`/solve?problemId=${problem.id}`}
+                    href={`/solve?problemId=${encodeURIComponent(solveId)}`}
                     className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
                   >
                     <Terminal className="h-3 w-3" />
@@ -131,7 +152,7 @@ export function ProblemTable({ problems, isLoading, userId }: ProblemTableProps)
                     href={problem.url}
                     target="_blank"
                     rel="noreferrer"
-                    title="Open on Codeforces"
+                    title={isAtCoder ? "Open on AtCoder" : "Open on Codeforces"}
                     className="inline-flex items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -139,7 +160,8 @@ export function ProblemTable({ problems, isLoading, userId }: ProblemTableProps)
                 </div>
               </TableCell>
             </TableRow>
-          ))}
+            )
+          })}
         </TableBody>
       </Table>
 

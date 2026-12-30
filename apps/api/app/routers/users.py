@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -13,11 +14,12 @@ from app.database import get_db, get_session_factory
 from app.middleware.auth import require_internal_key
 from app.models.analytics import UserAnalytics
 from app.models.submission import Submission
-from app.models.user import CFHandle
+from app.models.user import AtCoderHandle, CFHandle
 from app.redis import CacheKey, redis_client
 from app.schemas.activity import ActivityHeatmapResponse, ActivitySummary, DayActivity, ProblemRef
 from app.schemas.compare import CompareResponse
 from app.schemas.user import (
+    AtCoderHandleLinkRequest,
     AuthPayload,
     CFHandleLinkRequest,
     NotificationListResponse,
@@ -32,6 +34,8 @@ from app.services.notification_service import NotificationService
 from app.services.sync_service import SyncService
 from app.services.user_service import UserService
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     dependencies=[Depends(require_internal_key)],  # All routes require internal API key
 )
@@ -45,6 +49,17 @@ async def _run_sync_task(user_id: str, handle: str, is_manual: bool = False) -> 
             await sync_service.run_full_sync(user_id, handle, is_manual=is_manual)
         except Exception:
             # Errors are already logged and handled inside run_full_sync
+            pass
+
+
+async def _run_atcoder_sync_task(user_id: str, handle: str, is_manual: bool = False) -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            sync_service = SyncService(session)
+            await sync_service.run_atcoder_sync(user_id, handle, is_manual=is_manual)
+        except Exception:
+            # Errors are already logged and handled inside run_atcoder_sync
             pass
 
 
@@ -113,16 +128,18 @@ async def get_user(
             pass
 
     # Auto-recover orphaned sync status if stuck for > 60 seconds
-    if user.cf_handle and user.cf_handle.sync_status in ("syncing", "pending"):
-        if user.cf_handle.last_synced_at:
-            last_dt = user.cf_handle.last_synced_at
+    recovered = False
+    for handle_obj in (user.cf_handle, user.atcoder_handle):
+        if handle_obj and handle_obj.sync_status in ("syncing", "pending") and handle_obj.last_synced_at:
+            last_dt = handle_obj.last_synced_at
             if last_dt.tzinfo is None:
                 last_dt = last_dt.replace(tzinfo=UTC)
-            age = (datetime.now(UTC) - last_dt).total_seconds()
-            if age > 60:
-                user.cf_handle.sync_status = "completed"
-                await db.commit()
-                await db.refresh(user)
+            if (datetime.now(UTC) - last_dt).total_seconds() > 60:
+                handle_obj.sync_status = "completed"
+                recovered = True
+    if recovered:
+        await db.commit()
+        await db.refresh(user)
 
     return UserRead.model_validate(user)
 
@@ -224,6 +241,100 @@ async def delink_cf_handle(
         ) from e
 
 
+@router.post(
+    "/{user_id}/atcoder-handle",
+    response_model=UserRead,
+    status_code=status.HTTP_200_OK,
+    summary="Link an AtCoder handle",
+    description="Validates and links an AtCoder handle and queues an incremental submission sync.",
+)
+async def link_atcoder_handle(
+    user_id: str,
+    request: AtCoderHandleLinkRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> UserRead:
+    service = UserService(db)
+    user = await service.get_by_id(user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User {user_id!r} not found.",
+        )
+
+    try:
+        user = await service.link_atcoder_handle(user_id, request.handle)
+        linked_handle = user.atcoder_handle.handle if user.atcoder_handle else request.handle
+        background_tasks.add_task(_run_atcoder_sync_task, user_id, linked_handle, is_manual=True)
+        return UserRead.model_validate(user)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        ) from e
+
+
+@router.post(
+    "/{user_id}/atcoder-handle/sync",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Trigger manual AtCoder handle sync",
+)
+async def trigger_atcoder_sync(
+    user_id: str,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    service = UserService(db)
+    user = await service.get_by_id(user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User {user_id!r} not found.",
+        )
+    if not user.atcoder_handle:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No AtCoder handle linked to this account.",
+        )
+
+    handle_name = user.atcoder_handle.handle
+    if user.atcoder_handle.sync_status != "syncing":
+        user.atcoder_handle.sync_status = "syncing"
+        await db.commit()
+        background_tasks.add_task(_run_atcoder_sync_task, user_id, handle_name, is_manual=True)
+
+    return {"status": "syncing", "handle": handle_name}
+
+
+@router.delete(
+    "/{user_id}/atcoder-handle",
+    response_model=UserRead,
+    status_code=status.HTTP_200_OK,
+    summary="Delink AtCoder handle",
+    description="Disconnects the AtCoder handle and removes synced AtCoder submissions.",
+)
+async def delink_atcoder_handle(
+    user_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> UserRead:
+    service = UserService(db)
+    user = await service.get_by_id(user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User {user_id!r} not found.",
+        )
+
+    try:
+        user = await service.delink_atcoder_handle(user_id)
+        return UserRead.model_validate(user)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        ) from e
+
+
 @router.get(
     "/{user_id}/dashboard",
     response_model=UserAnalyticsRead,
@@ -251,15 +362,16 @@ async def get_user_dashboard(
         )
 
     if not analytics or analytics.total_solved == 0:
-        # Check if the user has a linked handle
+        # Check if the user has linked CF or AtCoder handles needing initial sync
         cf_handle_stmt = select(CFHandle).where(CFHandle.user_id == user_id)
-        cf_handle_result = await db.execute(cf_handle_stmt)
-        cf_handle = cf_handle_result.scalar_one_or_none()
+        cf_handle = (await db.execute(cf_handle_stmt)).scalar_one_or_none()
+        if cf_handle and cf_handle.sync_status != "syncing":
+            background_tasks.add_task(_run_sync_task, user_id, cf_handle.handle)
 
-        if cf_handle:
-            # Auto-trigger sync if not already syncing
-            if cf_handle.sync_status != "syncing":
-                background_tasks.add_task(_run_sync_task, user_id, cf_handle.handle)
+        ac_handle_stmt = select(AtCoderHandle).where(AtCoderHandle.user_id == user_id)
+        ac_handle = (await db.execute(ac_handle_stmt)).scalar_one_or_none()
+        if ac_handle and ac_handle.sync_status != "syncing":
+            background_tasks.add_task(_run_atcoder_sync_task, user_id, ac_handle.handle)
 
     # If analytics exists but rating_distribution is empty, backfill it on-the-fly from existing submissions
     if analytics and (not analytics.rating_distribution or len(analytics.rating_distribution) == 0):
@@ -332,20 +444,25 @@ async def get_user_activity(
 
     for sub in submissions:
         # Use user's timezone date to match streak calculations
-        local_time = sub.creation_time.astimezone(user_tz)
+        created_at = sub.creation_time
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        local_time = created_at.astimezone(user_tz)
         d_str = local_time.date().isoformat()
         active_days_set.add(local_time.date())
 
         pref = ProblemRef(
             name=sub.problem_name,
+            platform=sub.platform,
             contest_id=sub.contest_id,
+            contest_code=sub.contest_code,
             index=sub.problem_index,
             rating=sub.problem_rating
         )
 
         if d_str not in days_dict:
             days_dict[d_str] = DayActivity(
-                date=sub.creation_time.date(),
+                date=local_time.date(),
                 solved_count=1,
                 max_rating=sub.problem_rating,
                 problems=[pref]
@@ -585,17 +702,27 @@ async def export_user_data(
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Submission ID", "Contest ID", "Index", "Problem Name", "Rating", "Tags", "Solved Date (UTC)"])
+    writer.writerow([
+        "Submission ID",
+        "Contest ID",
+        "Index",
+        "Problem Name",
+        "Rating",
+        "Tags",
+        "Solved Date (UTC)",
+        "Platform",
+    ])
 
     for s in submissions:
         writer.writerow([
-            s.cf_submission_id,
-            s.contest_id,
+            s.external_submission_id or s.cf_submission_id,
+            s.contest_code or s.contest_id,
             s.problem_index,
             s.problem_name,
             s.problem_rating or "Unrated",
             ", ".join(s.tags) if s.tags else "",
             s.creation_time.strftime("%Y-%m-%d %H:%M:%S") if s.creation_time else "",
+            s.platform,
         ])
 
     output.seek(0)

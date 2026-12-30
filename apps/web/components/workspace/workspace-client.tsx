@@ -30,6 +30,7 @@ import { CFSubmitModal } from "./cf-submit-modal"
 import { DEFAULT_TEMPLATES, LANGUAGE_OPTIONS } from "@/lib/code-templates"
 import {
   getCanonicalProblemKey,
+  getProblemUrlParam,
   loadCustomTestCases,
   loadLastWorkspaceSession,
   loadProblemLanguage,
@@ -138,12 +139,8 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
   const cfCookie = userProfile?.custom_preferences?.cf_session_cookie
 
   // Load problem statement if problemIdParam or selectedProblem is specified
-  const effectiveProblemId =
-    problemIdParam ||
-    (selectedProblem?.contest_id && selectedProblem?.index
-      ? `${selectedProblem.contest_id}${selectedProblem.index}`
-      : selectedProblem?.id)
-  const { data: stmtData } = useProblemStatement(effectiveProblemId || undefined, cfCookie)
+  const effectiveProblemId = problemIdParam || getProblemUrlParam(selectedProblem) || undefined
+  const { data: stmtData } = useProblemStatement(effectiveProblemId, cfCookie)
 
   // Load user custom snippets for editor auto-completion
   const { data: snippetsData } = useSnippets(userId, { limit: 100 })
@@ -156,6 +153,7 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
         platform: selectedProblem.platform,
         platform_problem_id: selectedProblem.platform_problem_id,
         contest_id: selectedProblem.contest_id,
+        contest_code: selectedProblem.contest_code ?? null,
         index: selectedProblem.index,
         name: selectedProblem.name,
         rating: selectedProblem.rating,
@@ -166,31 +164,45 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
     }
     if (problemIdParam) {
       const found = problems.find(
-        (p) => p.id === problemIdParam || `${p.contest_id}${p.index}` === problemIdParam
+        (p) =>
+          p.id === problemIdParam ||
+          `${p.contest_id}${p.index}` === problemIdParam ||
+          getCanonicalProblemKey(p) === problemIdParam
       )
       if (found) return found
 
       if (directProblem) return directProblem
 
       if (stmtData) {
+        const inferredPlatform =
+          stmtData.platform || (stmtData.contest_id ? "codeforces" : "atcoder")
+        const isAtCoder = inferredPlatform === "atcoder"
+        const acContest = stmtData.contest_code || ""
+        const acRawId = acContest
+          ? `${acContest}_${stmtData.index.toLowerCase()}`
+          : stmtData.problem_id
         return {
           id: stmtData.problem_id || problemIdParam,
-          platform: "codeforces",
-          platform_problem_id: `CF_${stmtData.contest_id}_${stmtData.index}`,
+          platform: inferredPlatform,
+          platform_problem_id: isAtCoder
+            ? `AC_${acRawId}`
+            : `CF_${stmtData.contest_id}_${stmtData.index}`,
           contest_id: stmtData.contest_id,
+          contest_code: stmtData.contest_code ?? null,
           index: stmtData.index,
           name: stmtData.name || stmtData.title,
           rating: stmtData.rating,
           tags: stmtData.tags || [],
           url:
             stmtData.cf_url ||
-            `https://codeforces.com/contest/${stmtData.contest_id}/problem/${stmtData.index}`,
+            (isAtCoder && acContest
+              ? `https://atcoder.jp/contests/${acContest}/tasks/${acRawId}`
+              : `https://codeforces.com/contest/${stmtData.contest_id}/problem/${stmtData.index}`),
           solved_count: null,
         }
       }
 
-      // If problemIdParam is formatted like '166A', synthesize immediate problem representation
-      // so the workspace never flashes "No Problem Selected" or unrelated problems[0]
+      // If problemIdParam is formatted like '166A', synthesize immediate CF problem representation
       const match = problemIdParam ? problemIdParam.match(/^(\d+)([A-Za-z]\d*)$/) : null
       if (match && match[1] && match[2]) {
         const contestId = parseInt(match[1], 10)
@@ -205,6 +217,29 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
           rating: null,
           tags: [],
           url: `https://codeforces.com/problemset/problem/${contestId}/${idx}`,
+          solved_count: null,
+        }
+      }
+
+      // If problemIdParam is formatted like 'abc350_d', synthesize immediate AtCoder representation
+      const acMatch = problemIdParam
+        ? problemIdParam.match(/^(?:ac_)?([a-z][a-z0-9]*)_([a-z0-9]+)$/i)
+        : null
+      if (acMatch && acMatch[1] && acMatch[2] && !problemIdParam.toLowerCase().startsWith("cf_")) {
+        const contestCode = acMatch[1].toLowerCase()
+        const idx = acMatch[2].toUpperCase()
+        const rawId = `${contestCode}_${idx.toLowerCase()}`
+        return {
+          id: problemIdParam,
+          platform: "atcoder",
+          platform_problem_id: `AC_${rawId}`,
+          contest_id: null,
+          contest_code: contestCode,
+          index: idx,
+          name: rawId,
+          rating: null,
+          tags: [],
+          url: `https://atcoder.jp/contests/${contestCode}/tasks/${rawId}`,
           solved_count: null,
         }
       }
@@ -660,30 +695,55 @@ export function WorkspaceClient({ userId, initialProblemId }: WorkspaceClientPro
             </kbd>
           </Button>
 
-          {currentProblem && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const saved = loadTimerState(currentProblem.id)
-                const duration = saved?.elapsedSolvingSeconds || saved?.seconds || 0
-                recordSolveSession({
-                  problemId: currentProblem.id,
-                  problemName: currentProblem.name,
-                  durationSeconds: duration,
-                  startedAt: saved?.sessionStartedAt || new Date().toISOString(),
-                  mode: saved?.mode || "count_up",
-                  status: "submitted",
-                  language,
-                })
-                setShowCFSubmitModal(true)
-              }}
-              className="hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:border-primary/60 hover:bg-surface-2 hover:text-primary sm:flex"
-            >
-              <Send className="h-3 w-3 text-primary" />
-              <span>Submit on CF</span>
-            </Button>
-          )}
+          {currentProblem &&
+            (currentProblem.platform === "atcoder" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                asChild
+                className="hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:border-sky-500/60 hover:bg-surface-2 hover:text-sky-400 sm:flex"
+              >
+                <a
+                  href={
+                    currentProblem.contest_code
+                      ? `https://atcoder.jp/contests/${currentProblem.contest_code}/submit?taskScreenName=${
+                          currentProblem.platform_problem_id?.startsWith("AC_")
+                            ? currentProblem.platform_problem_id.slice(3)
+                            : `${currentProblem.contest_code}_${currentProblem.index.toLowerCase()}`
+                        }`
+                      : currentProblem.url
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Send className="h-3 w-3 text-sky-400" />
+                  <span>Submit on AC</span>
+                </a>
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const saved = loadTimerState(currentProblem.id)
+                  const duration = saved?.elapsedSolvingSeconds || saved?.seconds || 0
+                  recordSolveSession({
+                    problemId: currentProblem.id,
+                    problemName: currentProblem.name,
+                    durationSeconds: duration,
+                    startedAt: saved?.sessionStartedAt || new Date().toISOString(),
+                    mode: saved?.mode || "count_up",
+                    status: "submitted",
+                    language,
+                  })
+                  setShowCFSubmitModal(true)
+                }}
+                className="hidden items-center gap-1.5 border-border/80 bg-surface-1 px-3 py-1 text-xs text-foreground transition-all hover:border-primary/60 hover:bg-surface-2 hover:text-primary sm:flex"
+              >
+                <Send className="h-3 w-3 text-primary" />
+                <span>Submit on CF</span>
+              </Button>
+            ))}
 
           <Button
             variant="ghost"

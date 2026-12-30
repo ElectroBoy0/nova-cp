@@ -75,6 +75,7 @@ class UserRead(NovaCPBaseModel):
     created_at: datetime
     updated_at: datetime
     cf_handle: CFHandleRead | None = None
+    atcoder_handle: AtCoderHandleRead | None = None
 
 
 class UserUpdate(NovaCPBaseModel):
@@ -138,6 +139,33 @@ class CFHandleRead(NovaCPBaseModel):
     rating_history: list[Any] | None = None
     sync_status: str
     last_synced_at: datetime | None
+    created_at: datetime
+
+
+# -------------------------------------------------------
+# AtCoderHandle Schemas
+# -------------------------------------------------------
+
+
+class AtCoderHandleLinkRequest(NovaCPBaseModel):
+    """Request body when a user links their AtCoder handle."""
+
+    handle: str = Field(..., min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_]+$")
+
+
+class AtCoderHandleRead(NovaCPBaseModel):
+    """AtCoder handle representation embedded in UserRead."""
+
+    id: str
+    handle: str
+    rating: int | None = None
+    max_rating: int | None = None
+    rank: str | None = None
+    max_rank: str | None = None
+    rating_history: list[Any] | None = None
+    last_submission_epoch: int = 0
+    sync_status: str
+    last_synced_at: datetime | None = None
     created_at: datetime
 
 

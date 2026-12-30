@@ -1,10 +1,11 @@
 import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.analytics import UserAnalytics
 from app.models.daily_mission import DailyMission
@@ -25,8 +26,12 @@ class AnalyticsService:
         """
         logger.info("Generating analytics for user %s", user_id)
 
-        # 1. Fetch user to get timezone
-        user_query = select(User).where(User.id == user_id)
+        # 1. Fetch user to get timezone & linked handles
+        user_query = (
+            select(User)
+            .options(selectinload(User.cf_handle), selectinload(User.atcoder_handle))
+            .where(User.id == user_id)
+        )
         user = (await self.db.execute(user_query)).scalar_one_or_none()
         if not user:
             logger.info("User %s not found. Skipping analytics generation.", user_id)
@@ -60,19 +65,31 @@ class AnalyticsService:
             verdict_stats[sub.verdict] += 1
 
             if is_ac:
-                problem_key = f"{sub.contest_id}_{sub.problem_index}" if sub.contest_id else sub.problem_name
+                if sub.platform_problem_id:
+                    problem_key = sub.platform_problem_id
+                elif sub.contest_id is not None:
+                    problem_key = f"{sub.platform}:{sub.contest_id}_{sub.problem_index}"
+                elif sub.contest_code:
+                    problem_key = f"{sub.platform}:{sub.contest_code}_{sub.problem_index}"
+                else:
+                    problem_key = f"{sub.platform}:{sub.problem_name}"
                 solved_problems.add(problem_key)
                 if problem_key not in solved_problem_ratings or (solved_problem_ratings[problem_key] is None and sub.problem_rating is not None):
                     solved_problem_ratings[problem_key] = sub.problem_rating
 
                 # Active days are only when a problem is solved
-                local_time = sub.creation_time.astimezone(user_tz)
+                created_at = sub.creation_time
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=UTC)
+                local_time = created_at.astimezone(user_tz)
                 active_days.add(local_time.date())
 
-            if sub.contest_id:
-                contests_participated.add(sub.contest_id)
+            if sub.contest_id is not None:
+                contests_participated.add(f"{sub.platform}:{sub.contest_id}")
+            elif sub.contest_code:
+                contests_participated.add(f"{sub.platform}:{sub.contest_code}")
 
-            for tag in sub.tags:
+            for tag in sub.tags or []:
                 topic_stats[tag]["attempts"] += 1
                 if is_ac:
                     topic_stats[tag]["solved"] += 1
@@ -116,21 +133,37 @@ class AnalyticsService:
         daily_mission = (await self.db.execute(mission_query)).scalar_one_or_none()
 
         if daily_mission and not daily_mission.is_completed:
-            # Look up problem by ID to get its contest_id and index
+            # Look up problem by ID to match across Codeforces and AtCoder submissions
             prob_query = select(Problem).where(Problem.id == daily_mission.problem_id)
             mission_problem = (await self.db.execute(prob_query)).scalar_one_or_none()
 
-            if mission_problem and mission_problem.contest_id:
-                # Check if this problem was solved
-                mission_prob_query = select(Submission).where(
-                    Submission.user_id == user_id,
-                    Submission.contest_id == mission_problem.contest_id,
-                    Submission.problem_index == mission_problem.index,
-                    Submission.verdict == "OK",
-                )
-                mission_sub = (await self.db.execute(mission_prob_query)).first()
-                if mission_sub:
-                    daily_mission.is_completed = True
+            if mission_problem:
+                match_filters = []
+                if mission_problem.platform_problem_id:
+                    match_filters.append(Submission.platform_problem_id == mission_problem.platform_problem_id)
+                if mission_problem.contest_id is not None:
+                    match_filters.append(
+                        and_(
+                            Submission.contest_id == mission_problem.contest_id,
+                            Submission.problem_index == mission_problem.index,
+                        )
+                    )
+                if mission_problem.contest_code:
+                    match_filters.append(
+                        and_(
+                            Submission.contest_code == mission_problem.contest_code,
+                            Submission.problem_index == mission_problem.index,
+                        )
+                    )
+                if match_filters:
+                    mission_prob_query = select(Submission).where(
+                        Submission.user_id == user_id,
+                        Submission.verdict == "OK",
+                        or_(*match_filters),
+                    )
+                    mission_sub = (await self.db.execute(mission_prob_query)).first()
+                    if mission_sub:
+                        daily_mission.is_completed = True
 
         # 5. Topic Mastery & Recommendation
         # Find weakest topic (most attempts but lowest solve rate)
@@ -162,7 +195,22 @@ class AnalyticsService:
         result = await self.db.execute(stmt)
         analytics = result.scalar_one_or_none()
 
-        final_contest_count = rated_contest_count if rated_contest_count is not None else len(contests_participated)
+        cf_hist_count = (
+            len(user.cf_handle.rating_history)
+            if user.cf_handle and isinstance(user.cf_handle.rating_history, list)
+            else 0
+        )
+        ac_hist_count = (
+            len(user.atcoder_handle.rating_history)
+            if user.atcoder_handle and isinstance(user.atcoder_handle.rating_history, list)
+            else 0
+        )
+        combined_hist_count = cf_hist_count + ac_hist_count
+        final_contest_count = (
+            rated_contest_count
+            if rated_contest_count is not None
+            else (combined_hist_count if combined_hist_count > 0 else len(contests_participated))
+        )
 
         if analytics is None:
             analytics = UserAnalytics(

@@ -1,5 +1,8 @@
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.middleware.auth import require_internal_key
 from app.models.hint_feedback import HintFeedback
-from app.models.problem import RecommendationFeedback
+from app.models.problem import Problem, RecommendationFeedback
 from app.schemas.problem import (
     HintFeedbackCreate,
     HintResponse,
@@ -17,6 +20,9 @@ from app.schemas.problem import (
     ProblemSearchResponse,
     RecommendationFeedbackCreate,
 )
+from app.services.atcoder_service import parse_atcoder_problem_id
+from app.services.atcoder_statement import AtCoderStatementService
+from app.services.codeforces_statement import CodeforcesStatementService
 from app.services.hint_service import HintService
 from app.services.problem_service import ProblemService
 from app.services.recommendation.engine import RecommendationEngine
@@ -24,16 +30,56 @@ from app.services.recommendation.engine import RecommendationEngine
 router = APIRouter(prefix="/api/v1/problems", tags=["problems"])
 
 
+async def _find_problem_by_identifier(db: AsyncSession, problem_id: str) -> Problem | None:
+    """Resolve a Problem row by UUID, platform_problem_id, CF code (e.g. 2026B), or AtCoder code (e.g. abc350_d)."""
+    candidates = [problem_id]
+    if "_" in problem_id and not problem_id.lower().startswith(("cf_", "ac_")):
+        candidates.append(f"AC_{problem_id}")
+
+    stmt = select(Problem).where(
+        or_(
+            Problem.id == problem_id,
+            Problem.platform_problem_id.in_(candidates),
+        )
+    )
+    problem = (await db.execute(stmt)).scalars().first()
+    if problem:
+        return problem
+
+    cf_match = re.match(r"^(?:cf[_\-\s]*)?(\d+)([A-Za-z]\d*)$", problem_id, re.IGNORECASE)
+    if cf_match:
+        c_id, p_idx = int(cf_match.group(1)), cf_match.group(2).upper()
+        stmt = select(Problem).where(
+            Problem.platform == "codeforces",
+            Problem.contest_id == c_id,
+            Problem.index == p_idx,
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    ac_parsed = parse_atcoder_problem_id(problem_id)
+    if ac_parsed:
+        ac_code, ac_idx = ac_parsed
+        stmt = select(Problem).where(
+            Problem.platform == "atcoder",
+            Problem.contest_code == ac_code,
+            func.upper(Problem.index) == ac_idx,
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    return None
+
+
 @router.get("/search", response_model=ProblemSearchResponse)
 async def search_problems(
-    q: str = Query("", description="Search query by ID (2041G), title, tag, or rating"),
+    q: str = Query("", description="Search query by ID (2041G, abc350_d), title, tag, or rating"),
+    platform: str | None = Query(None, description="Optional platform filter: codeforces | atcoder"),
     limit: int = Query(20, ge=1, le=50),
     offset: int = Query(0, ge=0),
     user_id: str | None = Query(None, description="Optional user ID to annotate solved status"),
     db: AsyncSession = Depends(get_db),
 ) -> ProblemSearchResponse:
     """
-    Search problems across ID (2041G), title (Summmon), tag (dp, trees), or rating (1600).
+    Search problems across ID (2041G, abc350_d), title, tag, or rating.
     Returns ranked problem metadata with user solved status.
     """
     service = ProblemService(db)
@@ -42,6 +88,7 @@ async def search_problems(
         limit=limit,
         offset=offset,
         user_id=user_id,
+        platform=platform,
     )
     return ProblemSearchResponse(
         results=results,
@@ -121,11 +168,21 @@ async def submit_feedback(
 
 @router.post("/sync", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_internal_key)])
 async def sync_problems(db: AsyncSession = Depends(get_db)):
-    """Trigger a manual global problem sync."""
+    """Trigger a manual global Codeforces problem sync."""
     service = ProblemService(db)
     # Note: In a production setup, we should offload this to a background worker
     # because fetching ~9000 problems takes time. For this MVP we await it.
     result = await service.sync_all_problems()
+    if result.get("status") == "error":
+        raise HTTPException(status_code=500, detail=result.get("message"))
+    return result
+
+
+@router.post("/sync/atcoder", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_internal_key)])
+async def sync_atcoder_problems(db: AsyncSession = Depends(get_db)):
+    """Trigger a manual global AtCoder problem sync from Kenkoooo API."""
+    service = ProblemService(db)
+    result = await service.sync_atcoder_problems()
     if result.get("status") == "error":
         raise HTTPException(status_code=500, detail=result.get("message"))
     return result
@@ -175,30 +232,10 @@ async def get_problem(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Get problem metadata by ID, platform_problem_id, or CF code (e.g. 2026B).
+    Get problem metadata by ID, platform_problem_id, CF code (e.g. 2026B), or AtCoder ID (e.g. abc350_d).
     Returns instantly from the database without external scraping.
     """
-    from app.models.problem import Problem
-    from sqlalchemy import select, or_
-    import re
-
-    stmt = select(Problem).where(
-        or_(
-            Problem.id == problem_id,
-            Problem.platform_problem_id == problem_id,
-        )
-    )
-    res = await db.execute(stmt)
-    problem = res.scalar_one_or_none()
-
-    if not problem:
-        match = re.match(r"^(\d+)([A-Za-z]\d*)$", problem_id)
-        if match:
-            c_id, p_idx = int(match.group(1)), match.group(2).upper()
-            stmt = select(Problem).where(Problem.contest_id == c_id, Problem.index == p_idx)
-            res = await db.execute(stmt)
-            problem = res.scalar_one_or_none()
-
+    problem = await _find_problem_by_identifier(db, problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail="Problem not found")
 
@@ -210,30 +247,57 @@ async def get_problem_statement(
     session_cookie: str | None = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
-    from app.services.codeforces_statement import CodeforcesStatementService
-    from app.models.problem import Problem
-    from sqlalchemy import select, or_
-    import re
+    problem = await _find_problem_by_identifier(db, problem_id)
 
-    # Find problem by ID or platform_problem_id or contest_id+index
-    stmt = select(Problem).where(
-        or_(
-            Problem.id == problem_id,
-            Problem.platform_problem_id == problem_id,
+    # AtCoder statement path
+    if problem and problem.platform == "atcoder":
+        ac_raw_id = (
+            problem.platform_problem_id[3:]
+            if problem.platform_problem_id.startswith("AC_")
+            else problem.platform_problem_id
         )
-    )
-    res = await db.execute(stmt)
-    problem = res.scalar_one_or_none()
+        parsed = parse_atcoder_problem_id(ac_raw_id)
+        contest_code = problem.contest_code or (parsed[0] if parsed else "")
+        statement = await AtCoderStatementService.get_statement(
+            contest_code=contest_code,
+            problem_id=ac_raw_id,
+            problem_name=problem.name,
+        )
+        return {
+            "problem_id": problem.id,
+            "platform": "atcoder",
+            "contest_id": None,
+            "contest_code": contest_code,
+            "index": problem.index,
+            "name": problem.name,
+            "rating": problem.rating,
+            "tags": problem.tags or [],
+            **statement,
+        }
 
-    if not problem:
-        # Check if problem_id is formatted like '166A' or '1999B1'
-        match = re.match(r"^(\d+)([A-Za-z]\d*)$", problem_id)
-        if match:
-            c_id, p_idx = int(match.group(1)), match.group(2).upper()
-            stmt = select(Problem).where(Problem.contest_id == c_id, Problem.index == p_idx)
-            res = await db.execute(stmt)
-            problem = res.scalar_one_or_none()
+    ac_parsed = parse_atcoder_problem_id(problem_id) if not problem else None
+    if ac_parsed:
+        contest_code, problem_index = ac_parsed
+        ac_raw_id = f"{contest_code}_{problem_index.lower()}"
+        problem_name = f"Problem {ac_raw_id}"
+        statement = await AtCoderStatementService.get_statement(
+            contest_code=contest_code,
+            problem_id=ac_raw_id,
+            problem_name=problem_name,
+        )
+        return {
+            "problem_id": problem_id,
+            "platform": "atcoder",
+            "contest_id": None,
+            "contest_code": contest_code,
+            "index": problem_index,
+            "name": problem_name,
+            "rating": None,
+            "tags": [],
+            **statement,
+        }
 
+    # Codeforces statement path
     if problem and problem.contest_id:
         contest_id = problem.contest_id
         problem_index = problem.index
@@ -242,8 +306,7 @@ async def get_problem_statement(
         problem_tags = problem.tags or []
         resolved_pid = problem.id
     else:
-        # If not present in DB, attempt direct parsing for valid contest+index patterns
-        match = re.match(r"^(\d+)([A-Za-z]\d*)$", problem_id)
+        match = re.match(r"^(?:cf[_\-\s]*)?(\d+)([A-Za-z]\d*)$", problem_id, re.IGNORECASE)
         if match:
             contest_id = int(match.group(1))
             problem_index = match.group(2).upper()
@@ -262,7 +325,9 @@ async def get_problem_statement(
     )
     return {
         "problem_id": resolved_pid,
+        "platform": "codeforces",
         "contest_id": contest_id,
+        "contest_code": str(contest_id),
         "index": problem_index,
         "name": problem_name,
         "rating": problem_rating,

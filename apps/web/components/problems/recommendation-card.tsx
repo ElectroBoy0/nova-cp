@@ -40,9 +40,15 @@ export function RecommendationCard({
     rec.explanation?.recommendation_type || (rec.explanation as any)?.bucket || "skill_builder"
   const estTime = rec.explanation?.estimated_solve_time_minutes || 20
 
-  const solveParam = rec.problem?.contest_id
+  const isAtCoder = rec.problem?.platform === "atcoder"
+  const displayCode = rec.problem?.contest_id
     ? `${rec.problem.contest_id}${rec.problem.index}`
-    : rec.problem?.id || ""
+    : rec.problem?.platform_problem_id?.startsWith("AC_")
+      ? rec.problem.platform_problem_id.slice(3)
+      : rec.problem?.contest_code
+        ? `${rec.problem.contest_code}_${rec.problem.index.toLowerCase()}`
+        : rec.problem?.id || ""
+  const solveParam = displayCode || rec.problem?.id || ""
 
   return (
     <Card className="group relative flex h-full flex-col overflow-hidden border-border transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5">
@@ -63,10 +69,7 @@ export function RecommendationCard({
             {rec.problem.rating || "Unrated"}
           </span>
           <span>•</span>
-          <span className="truncate">
-            {rec.problem.contest_id}
-            {rec.problem.index}
-          </span>
+          <span className="truncate">{displayCode}</span>
         </CardDescription>
       </CardHeader>
 
@@ -103,7 +106,7 @@ export function RecommendationCard({
               size="sm"
               asChild
               className="hover:bg-surface-3 h-8 gap-1 border-border/80 bg-surface-2 px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              title="Solve on Codeforces"
+              title={isAtCoder ? "Solve on AtCoder" : "Solve on Codeforces"}
             >
               <a
                 href={rec.problem.url}
@@ -111,7 +114,7 @@ export function RecommendationCard({
                 rel="noopener noreferrer"
                 onClick={() => onSolve(rec.problem.id, recType)}
               >
-                <span>CF</span>
+                <span>{isAtCoder ? "AC" : "CF"}</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
             </Button>

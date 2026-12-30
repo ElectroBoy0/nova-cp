@@ -23,11 +23,25 @@ class Submission(Base, UUIDMixin, TimestampMixin):
         index=True,
     )
 
-    # Codeforces specific submission ID (use BigInteger for large IDs)
-    cf_submission_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False, index=True)
+    # Multi-platform submission identifiers
+    platform: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="codeforces",
+        server_default="codeforces",
+        index=True,
+    )
+    external_submission_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    # Codeforces specific submission ID (nullable for non-CF platforms such as AtCoder)
+    cf_submission_id: Mapped[int | None] = mapped_column(
+        BigInteger, unique=True, nullable=True, index=True
+    )
 
     # Problem details
     contest_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    contest_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    platform_problem_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     problem_index: Mapped[str] = mapped_column(String(20), nullable=False)
     problem_name: Mapped[str] = mapped_column(String(500), nullable=False)
     problem_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -49,7 +63,15 @@ class Submission(Base, UUIDMixin, TimestampMixin):
     __table_args__ = (
         Index("ix_submissions_user_id_verdict", "user_id", "verdict"),
         Index("ix_submissions_user_contest_prob", "user_id", "contest_id", "problem_index"),
+        Index("ix_submissions_user_platform", "user_id", "platform"),
+        Index(
+            "uq_submissions_platform_ext_id",
+            "platform",
+            "external_submission_id",
+            unique=True,
+        ),
     )
 
     def __repr__(self) -> str:
-        return f"<Submission cf_id={self.cf_submission_id} verdict={self.verdict}>"
+        sub_id = self.external_submission_id or self.cf_submission_id
+        return f"<Submission platform={self.platform!r} id={sub_id!r} verdict={self.verdict}>"

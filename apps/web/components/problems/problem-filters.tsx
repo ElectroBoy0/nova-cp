@@ -8,6 +8,7 @@ import { Search, X } from "lucide-react"
 
 interface ProblemFiltersProps {
   filters: {
+    platform: string
     search: string
     minRating: number
     maxRating: number
@@ -16,13 +17,39 @@ interface ProblemFiltersProps {
   setFilters: (filters: ProblemFiltersProps["filters"]) => void
 }
 
+const PLATFORM_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "codeforces", label: "Codeforces" },
+  { value: "atcoder", label: "AtCoder" },
+]
+
 export function ProblemFilters({ filters, setFilters }: ProblemFiltersProps) {
   const handleRatingChange = (value: number[]) => {
-    setFilters({ ...filters, minRating: value[0] ?? 800, maxRating: value[1] ?? 3500 })
+    setFilters({ ...filters, minRating: value[0] ?? 0, maxRating: value[1] ?? 3500 })
   }
 
   return (
     <div className="space-y-6">
+      <div className="space-y-2">
+        <Label>Platform</Label>
+        <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/70 bg-surface-1 p-1">
+          {PLATFORM_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => setFilters({ ...filters, platform: opt.value })}
+              className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                filters.platform === opt.value
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="space-y-2">
         <Label>Search</Label>
         <div className="relative">
@@ -40,11 +67,13 @@ export function ProblemFilters({ filters, setFilters }: ProblemFiltersProps) {
         <div className="flex justify-between">
           <Label>Rating Range</Label>
           <span className="text-sm text-muted-foreground">
-            {filters.minRating} - {filters.maxRating}
+            {filters.minRating === 0 && filters.maxRating === 3500
+              ? "All"
+              : `${filters.minRating} - ${filters.maxRating}`}
           </span>
         </div>
         <Slider
-          min={800}
+          min={0}
           max={3500}
           step={100}
           value={[filters.minRating, filters.maxRating]}
@@ -66,7 +95,15 @@ export function ProblemFilters({ filters, setFilters }: ProblemFiltersProps) {
       <Button
         variant="outline"
         className="w-full"
-        onClick={() => setFilters({ search: "", minRating: 800, maxRating: 3500, tags: "" })}
+        onClick={() =>
+          setFilters({
+            platform: "all",
+            search: "",
+            minRating: 0,
+            maxRating: 3500,
+            tags: "",
+          })
+        }
       >
         <X className="mr-2 h-4 w-4" />
         Clear Filters

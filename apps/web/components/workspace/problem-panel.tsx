@@ -48,10 +48,18 @@ export function ProblemPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showHint, setShowHint] = useState(false)
 
-  const effectiveId =
+  const isAtCoder = problem?.platform === "atcoder"
+  const platformLabel = isAtCoder ? "AtCoder" : "Codeforces"
+  const displayProblemCode =
     problem?.contest_id && problem?.index
       ? `${problem.contest_id}${problem.index}`
-      : problem?.id
+      : problem?.platform_problem_id?.startsWith("AC_")
+        ? problem.platform_problem_id.slice(3)
+        : problem?.contest_code && problem?.index
+          ? `${problem.contest_code}_${problem.index.toLowerCase()}`
+          : problem?.id
+
+  const effectiveId = displayProblemCode
 
   const {
     data: stmtData,
@@ -102,7 +110,11 @@ export function ProblemPanel({
       ? stmtData.sample_tests
       : fallbackDetails.sampleTests
 
-  const cfUrl = `https://codeforces.com/problemset/problem/${problem.contest_id}/${problem.index}`
+  const problemUrl =
+    problem.url ||
+    (isAtCoder && problem.contest_code
+      ? `https://atcoder.jp/contests/${problem.contest_code}/tasks/${displayProblemCode}`
+      : `https://codeforces.com/problemset/problem/${problem.contest_id}/${problem.index}`)
 
   return (
     <div
@@ -114,8 +126,7 @@ export function ProblemPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <span className="font-mono text-xs font-semibold text-primary">
-              {problem.contest_id}
-              {problem.index}
+              {displayProblemCode}
             </span>
             <h2 className="text-lg font-bold tracking-tight text-foreground">{problem.name}</h2>
           </div>
@@ -185,15 +196,15 @@ export function ProblemPanel({
               </Button>
             )}
 
-            {/* External CF Link */}
+            {/* External Platform Link */}
             <a
-              href={cfUrl}
+              href={problemUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
-              title="Open problem on Codeforces"
+              title={`Open problem on ${platformLabel}`}
             >
-              <span>Codeforces</span>
+              <span>{platformLabel}</span>
               <ExternalLink className="h-3 w-3" />
             </a>
           </div>
@@ -217,7 +228,8 @@ export function ProblemPanel({
           </span>
           {isStmtLoading && (
             <span className="flex animate-pulse items-center gap-1 text-[10px] text-muted-foreground">
-              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Syncing CF statement...
+              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Syncing {isAtCoder ? "AC" : "CF"}{" "}
+              statement...
             </span>
           )}
         </div>
@@ -236,7 +248,7 @@ export function ProblemPanel({
           </div>
         )}
 
-        {/* Live Contest / Cloudflare Fallback Notice */}
+        {/* Live Contest / Fallback Notice */}
         {stmtData?.is_fallback && (
           <div className="mt-3 flex flex-col gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-2.5">
@@ -245,11 +257,14 @@ export function ProblemPanel({
               </span>
               <div className="space-y-0.5">
                 <p className="font-medium text-amber-200">
-                  Live statement protected by Codeforces bot challenge
+                  {isAtCoder
+                    ? "Live statement unavailable from AtCoder"
+                    : "Live statement protected by Codeforces bot challenge"}
                 </p>
                 <p className="text-[11px] text-amber-300/80">
-                  Algorithmic specifications and test cases are ready below. You can also view the original statement on Codeforces
-                  {!sessionCookie ? (
+                  Algorithmic specifications and test cases are ready below. You can also view the
+                  original statement on {platformLabel}
+                  {!isAtCoder && !sessionCookie ? (
                     <>
                       , or{" "}
                       <a
@@ -268,19 +283,19 @@ export function ProblemPanel({
             </div>
             <div className="flex shrink-0 items-center gap-2 pt-1 sm:pt-0">
               <a
-                href={cfUrl}
+                href={problemUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 rounded bg-amber-500/25 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-500/40"
               >
-                <span>Open on Codeforces</span>
+                <span>Open on {platformLabel}</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
               <button
                 type="button"
                 onClick={() => refetch()}
                 disabled={isRefetching || isStmtLoading}
-                title="Retry syncing statement from Codeforces"
+                title={`Retry syncing statement from ${platformLabel}`}
                 className="flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-[11px] text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50"
               >
                 <RotateCcw
@@ -472,16 +487,15 @@ export function ProblemPanel({
         <p>
           Problem statement & testcases sourced from{" "}
           <a
-            href={cfUrl}
+            href={problemUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-0.5 underline hover:text-foreground"
           >
-            Codeforces {problem.contest_id}
-            {problem.index}
+            {platformLabel} {displayProblemCode}
             <ExternalLink className="ml-0.5 inline h-2.5 w-2.5" />
           </a>
-          . All intellectual property and copyrights belong to Codeforces and their respective
+          . All intellectual property and copyrights belong to {platformLabel} and their respective
           authors.
         </p>
       </div>

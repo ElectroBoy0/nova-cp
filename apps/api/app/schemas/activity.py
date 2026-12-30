@@ -5,7 +5,9 @@ from pydantic import BaseModel
 
 class ProblemRef(BaseModel):
     name: str
+    platform: str = "codeforces"
     contest_id: int | None
+    contest_code: str | None = None
     index: str
     rating: int | None
 

@@ -26,27 +26,66 @@ function isValidLanguage(value: unknown): value is SupportedLanguage {
  * testcases remain consistent before and after backend UUID metadata resolves.
  */
 export function getCanonicalProblemKey(
-  problem?: { id?: string | null; contest_id?: number | null; index?: string | null } | null
+  problem?: {
+    id?: string | null
+    platform?: string | null
+    platform_problem_id?: string | null
+    contest_id?: number | null
+    contest_code?: string | null
+    index?: string | null
+  } | null
 ): string {
   if (!problem) return "scratch"
   if (problem.contest_id && problem.index) {
     return `${problem.contest_id}${problem.index.toUpperCase()}`
   }
+  if (problem.platform === "atcoder" || problem.contest_code) {
+    if (problem.platform_problem_id?.startsWith("AC_")) {
+      return problem.platform_problem_id.slice(3)
+    }
+    if (problem.contest_code && problem.index) {
+      return `${problem.contest_code.toLowerCase()}_${problem.index.toLowerCase()}`
+    }
+  }
   return problem.id || "scratch"
 }
 
 export function getProblemUrlParam(
-  problem?: { id?: string | null; contest_id?: number | null; index?: string | null } | null
+  problem?: {
+    id?: string | null
+    platform?: string | null
+    platform_problem_id?: string | null
+    contest_id?: number | null
+    contest_code?: string | null
+    index?: string | null
+  } | null
 ): string {
   if (!problem) return ""
   if (problem.contest_id && problem.index) {
     return `${problem.contest_id}${problem.index.toUpperCase()}`
   }
+  if (problem.platform === "atcoder" || problem.contest_code) {
+    if (problem.platform_problem_id?.startsWith("AC_")) {
+      return problem.platform_problem_id.slice(3)
+    }
+    if (problem.contest_code && problem.index) {
+      return `${problem.contest_code.toLowerCase()}_${problem.index.toLowerCase()}`
+    }
+  }
   return problem.id || ""
 }
 
+type WorkspaceProblemLike = {
+  id?: string | null
+  platform?: string | null
+  platform_problem_id?: string | null
+  contest_id?: number | null
+  contest_code?: string | null
+  index?: string | null
+}
+
 export function loadWorkspaceCode(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null,
+  problem: WorkspaceProblemLike | null,
   language: SupportedLanguage
 ): string {
   const canonicalKey = getCanonicalProblemKey(problem)
@@ -78,7 +117,7 @@ export function loadWorkspaceCode(
 }
 
 export function saveWorkspaceCode(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null,
+  problem: WorkspaceProblemLike | null,
   language: SupportedLanguage,
   code: string
 ): void {
@@ -91,9 +130,7 @@ export function saveWorkspaceCode(
   }
 }
 
-export function loadProblemLanguage(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null
-): SupportedLanguage | null {
+export function loadProblemLanguage(problem: WorkspaceProblemLike | null): SupportedLanguage | null {
   const canonicalKey = getCanonicalProblemKey(problem)
   try {
     const saved = localStorage.getItem(`${LANGUAGE_KEY_PREFIX}${canonicalKey}`)
@@ -113,7 +150,7 @@ export function loadProblemLanguage(
 }
 
 export function saveProblemLanguage(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null,
+  problem: WorkspaceProblemLike | null,
   language: SupportedLanguage
 ): void {
   const canonicalKey = getCanonicalProblemKey(problem)
@@ -124,9 +161,7 @@ export function saveProblemLanguage(
   }
 }
 
-export function loadCustomTestCases(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null
-): TestCase[] {
+export function loadCustomTestCases(problem: WorkspaceProblemLike | null): TestCase[] {
   const canonicalKey = getCanonicalProblemKey(problem)
   try {
     const raw = localStorage.getItem(`${CUSTOM_TESTCASES_KEY_PREFIX}${canonicalKey}`)
@@ -156,7 +191,7 @@ export function loadCustomTestCases(
 }
 
 export function saveCustomTestCases(
-  problem: { id?: string | null; contest_id?: number | null; index?: string | null } | null,
+  problem: WorkspaceProblemLike | null,
   testCases: TestCase[]
 ): void {
   const canonicalKey = getCanonicalProblemKey(problem)

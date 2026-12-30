@@ -1,14 +1,17 @@
+import datetime
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.user import CFHandle, User
+from app.models.user import AtCoderHandle, CFHandle, User
 from app.schemas.user import AuthPayload
+from app.services.atcoder_service import AtCoderService, atcoder_rank_from_rating
 
 logger = logging.getLogger(__name__)
 
@@ -27,16 +30,20 @@ class UserService:
         self.db = db
 
     async def get_by_id(self, user_id: str) -> User | None:
-        """Fetch a user by their internal UUID, eagerly loading their CF handle."""
+        """Fetch a user by their internal UUID, eagerly loading linked platform handles."""
         result = await self.db.execute(
-            select(User).options(selectinload(User.cf_handle)).where(User.id == user_id)
+            select(User)
+            .options(selectinload(User.cf_handle), selectinload(User.atcoder_handle))
+            .where(User.id == user_id)
         )
         return result.scalar_one_or_none()
 
     async def get_by_email(self, email: str) -> User | None:
         """Fetch a user by email."""
         result = await self.db.execute(
-            select(User).options(selectinload(User.cf_handle)).where(User.email == email)
+            select(User)
+            .options(selectinload(User.cf_handle), selectinload(User.atcoder_handle))
+            .where(User.email == email)
         )
         return result.scalar_one_or_none()
 
@@ -47,7 +54,7 @@ class UserService:
         """
         result = await self.db.execute(
             select(User)
-            .options(selectinload(User.cf_handle))
+            .options(selectinload(User.cf_handle), selectinload(User.atcoder_handle))
             .where(
                 User.provider == provider,
                 User.provider_account_id == provider_account_id,
@@ -89,15 +96,13 @@ class UserService:
             if payload.name:
                 user.name = payload.name
             # Preserve custom avatar image if set
-            if payload.image and not user.image:
-                user.image = payload.image
-            elif payload.image and not (user.image and user.image.startswith("data:")):
+            if payload.image and (not user.image or not user.image.startswith("data:")):
                 user.image = payload.image
             if payload.timezone:
                 user.timezone = payload.timezone
 
         await self.db.flush()
-        await self.db.refresh(user, attribute_names=["cf_handle"])
+        await self.db.refresh(user, attribute_names=["cf_handle", "atcoder_handle"])
         return user
 
     async def generate_cf_verification_token(self, user_id: str, handle: str) -> str:
@@ -316,8 +321,13 @@ class UserService:
                 from app.models.submission import Submission
                 from app.redis import CacheKey, redis_client
 
-                # Delete old submissions and analytics
-                await self.db.execute(delete(Submission).where(Submission.user_id == user_id))
+                # Delete old CF submissions only (preserve AtCoder submissions if linked)
+                await self.db.execute(
+                    delete(Submission).where(
+                        Submission.user_id == user_id,
+                        Submission.platform == "codeforces",
+                    )
+                )
                 await self.db.execute(delete(UserAnalytics).where(UserAnalytics.user_id == user_id))
 
                 # Clear Redis caches
@@ -342,12 +352,13 @@ class UserService:
         user.onboarding_completed = True
 
         await self.db.flush()
-        await self.db.refresh(user, attribute_names=["cf_handle"])
+        await self.db.refresh(user, attribute_names=["cf_handle", "atcoder_handle"])
         return user
 
     async def delink_cf_handle(self, user_id: str) -> User:
         """
-        Delinks / removes the Codeforces handle and associated synced data for a user.
+        Delinks / removes the Codeforces handle and associated CF data for a user.
+        Preserves linked AtCoder handle & submissions if present.
         """
         user = await self.get_by_id(user_id)
         if user is None:
@@ -362,14 +373,20 @@ class UserService:
             from app.models.upsolve import UpsolveItem
             from app.redis import CacheKey, redis_client
 
-            # Delete submissions, analytics, upsolve items
-            await self.db.execute(delete(Submission).where(Submission.user_id == user_id))
+            # Delete CF submissions, CF upsolve items, and CF handle
+            await self.db.execute(
+                delete(Submission).where(
+                    Submission.user_id == user_id,
+                    Submission.platform == "codeforces",
+                )
+            )
             await self.db.execute(delete(UserAnalytics).where(UserAnalytics.user_id == user_id))
             await self.db.execute(delete(UpsolveItem).where(UpsolveItem.user_id == user_id))
             await self.db.execute(delete(CFHandle).where(CFHandle.user_id == user_id))
 
             user.cf_handle = None
-            user.onboarding_completed = False
+            if user.atcoder_handle is None:
+                user.onboarding_completed = False
 
             # Clear Redis caches
             await redis_client.delete(
@@ -379,6 +396,144 @@ class UserService:
             )
 
             await self.db.flush()
-            await self.db.refresh(user, attribute_names=["cf_handle"])
+            if user.atcoder_handle is not None:
+                from app.services.analytics_service import AnalyticsService
+
+                await AnalyticsService(self.db).generate_analytics(user_id)
+            await self.db.refresh(user, attribute_names=["cf_handle", "atcoder_handle"])
+
+        return user
+
+    async def link_atcoder_handle(self, user_id: str, handle: str) -> User:
+        """
+        Validate and link an AtCoder handle for a user (no bio token required).
+        """
+        clean_handle = handle.strip()
+        if not clean_handle or not re.match(r"^[A-Za-z0-9_]{1,32}$", clean_handle):
+            raise ValueError(
+                "Invalid AtCoder handle format. Handles may only contain letters, digits, and underscores."
+            )
+
+        user = await self.get_by_id(user_id)
+        if user is None:
+            raise ValueError(f"User {user_id!r} not found")
+
+        async with AtCoderService() as ac:
+            exists = await ac.verify_handle_exists(clean_handle)
+            if not exists:
+                raise ValueError(f"AtCoder handle '{clean_handle}' was not found on atcoder.jp.")
+            extracted_rating_history = await ac.fetch_rating_history(clean_handle, force_refresh=True)
+
+        now = datetime.datetime.now(datetime.UTC)
+        rating: int | None = None
+        max_rating: int | None = None
+        if extracted_rating_history:
+            rated_vals = [
+                r.get("new_rating")
+                for r in extracted_rating_history
+                if isinstance(r.get("new_rating"), int)
+            ]
+            if rated_vals:
+                rating = rated_vals[-1]
+                max_rating = max(rated_vals)
+        rank = atcoder_rank_from_rating(rating)
+        max_rank = atcoder_rank_from_rating(max_rating)
+
+        if user.atcoder_handle is None:
+            ac_handle = AtCoderHandle(
+                user_id=user_id,
+                handle=clean_handle,
+                rating=rating,
+                max_rating=max_rating,
+                rank=rank,
+                max_rank=max_rank,
+                rating_history=extracted_rating_history if extracted_rating_history else None,
+                sync_status="pending",
+                last_submission_epoch=0,
+                last_synced_at=now,
+            )
+            self.db.add(ac_handle)
+        else:
+            old_handle = user.atcoder_handle.handle
+            if old_handle.lower() != clean_handle.lower():
+                from sqlalchemy import delete
+
+                from app.models.analytics import UserAnalytics
+                from app.models.submission import Submission
+                from app.redis import CacheKey, redis_client
+
+                await self.db.execute(
+                    delete(Submission).where(
+                        Submission.user_id == user_id,
+                        Submission.platform == "atcoder",
+                    )
+                )
+                await self.db.execute(delete(UserAnalytics).where(UserAnalytics.user_id == user_id))
+                await redis_client.delete(
+                    CacheKey.user_activity(user_id),
+                    CacheKey.user_profile(user_id),
+                    CacheKey.atcoder_sync_status(user_id),
+                )
+                user.atcoder_handle.last_submission_epoch = 0
+
+            user.atcoder_handle.handle = clean_handle
+            user.atcoder_handle.rating = rating
+            user.atcoder_handle.max_rating = max_rating
+            user.atcoder_handle.rank = rank
+            user.atcoder_handle.max_rank = max_rank
+            user.atcoder_handle.rating_history = (
+                extracted_rating_history if extracted_rating_history else None
+            )
+            user.atcoder_handle.sync_status = "pending"
+            user.atcoder_handle.last_synced_at = now
+            user.atcoder_handle.sync_error = None
+
+        user.onboarding_completed = True
+
+        await self.db.flush()
+        await self.db.refresh(user, attribute_names=["cf_handle", "atcoder_handle"])
+        return user
+
+    async def delink_atcoder_handle(self, user_id: str) -> User:
+        """
+        Delinks / removes the AtCoder handle and associated AtCoder submissions for a user.
+        Preserves linked Codeforces handle & submissions if present.
+        """
+        user = await self.get_by_id(user_id)
+        if user is None:
+            raise ValueError(f"User {user_id!r} not found")
+
+        if user.atcoder_handle is not None:
+            from sqlalchemy import delete
+
+            from app.models.analytics import UserAnalytics
+            from app.models.submission import Submission
+            from app.redis import CacheKey, redis_client
+
+            await self.db.execute(
+                delete(Submission).where(
+                    Submission.user_id == user_id,
+                    Submission.platform == "atcoder",
+                )
+            )
+            await self.db.execute(delete(UserAnalytics).where(UserAnalytics.user_id == user_id))
+            await self.db.execute(delete(AtCoderHandle).where(AtCoderHandle.user_id == user_id))
+
+            user.atcoder_handle = None
+            if user.cf_handle is None:
+                user.onboarding_completed = False
+
+            await redis_client.delete(
+                CacheKey.user_activity(user_id),
+                CacheKey.user_profile(user_id),
+                CacheKey.atcoder_sync_status(user_id),
+            )
+
+            await self.db.flush()
+            if user.cf_handle is not None:
+                from app.services.analytics_service import AnalyticsService
+
+                await AnalyticsService(self.db).generate_analytics(user_id)
+            await self.db.refresh(user, attribute_names=["cf_handle", "atcoder_handle"])
 
         return user

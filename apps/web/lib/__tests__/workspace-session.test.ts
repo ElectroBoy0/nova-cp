@@ -59,6 +59,21 @@ describe("workspace-session persistence", () => {
   it("computes canonical keys and URL params consistently", () => {
     assert.equal(getCanonicalProblemKey(sampleProblem), "1696B")
     assert.equal(getProblemUrlParam(sampleProblem), "1696B")
+    const atcoderProblem: Problem = {
+      id: "uuid-abc350-d",
+      platform: "atcoder",
+      platform_problem_id: "AC_abc350_d",
+      contest_id: null,
+      contest_code: "abc350",
+      index: "D",
+      name: "New Friends",
+      rating: 920,
+      tags: ["abc"],
+      url: "https://atcoder.jp/contests/abc350/tasks/abc350_d",
+      solved_count: null,
+    }
+    assert.equal(getCanonicalProblemKey(atcoderProblem), "abc350_d")
+    assert.equal(getProblemUrlParam(atcoderProblem), "abc350_d")
     assert.equal(
       getCanonicalProblemKey({ id: "custom-1", contest_id: null, index: "" }),
       "custom-1"

@@ -28,7 +28,11 @@ class UpsolveService:
         # Group by contest_id, order by the most recent submission in that contest
         recent_contests_stmt = (
             select(Submission.contest_id, func.max(Submission.creation_time).label("last_sub"))
-            .where(Submission.user_id == user_id)
+            .where(
+                Submission.user_id == user_id,
+                Submission.platform == "codeforces",
+                Submission.contest_id.is_not(None),
+            )
             .group_by(Submission.contest_id)
             .order_by(func.max(Submission.creation_time).desc())
             .limit(limit_contests)
@@ -39,8 +43,11 @@ class UpsolveService:
         if not participated_contest_ids:
             return {"status": "success", "added": 0, "message": "No participated contests found."}
 
-        # 2. Get all problems for these contests
-        problems_stmt = select(Problem).where(Problem.contest_id.in_(participated_contest_ids))
+        # 2. Get all CF problems for these contests
+        problems_stmt = select(Problem).where(
+            Problem.platform == "codeforces",
+            Problem.contest_id.in_(participated_contest_ids),
+        )
         problems_result = await self.db.execute(problems_stmt)
         contest_problems = list(problems_result.scalars().all())
 
@@ -51,10 +58,11 @@ class UpsolveService:
                 problems_by_contest[p.contest_id] = []
             problems_by_contest[p.contest_id].append(p)
 
-        # 3. Get all user submissions for these contests
+        # 3. Get all user CF submissions for these contests
         subs_stmt = select(Submission).where(
             Submission.user_id == user_id,
-            Submission.contest_id.in_(participated_contest_ids)
+            Submission.platform == "codeforces",
+            Submission.contest_id.in_(participated_contest_ids),
         )
         subs_result = await self.db.execute(subs_stmt)
         submissions = list(subs_result.scalars().all())
@@ -163,9 +171,10 @@ class UpsolveService:
         marked_solved = 0
 
         for item in unsolved_items:
-            # Check for an OK submission
+            # Check for an OK Codeforces submission
             sub_stmt = select(Submission).where(
                 Submission.user_id == user_id,
+                Submission.platform == "codeforces",
                 Submission.contest_id == item.contest_id,
                 Submission.problem_index == item.problem_index,
                 Submission.verdict == "OK"

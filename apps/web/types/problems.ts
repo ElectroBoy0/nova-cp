@@ -3,6 +3,7 @@ export interface Problem {
   platform: string
   platform_problem_id: string
   contest_id: number | null
+  contest_code?: string | null
   index: string
   name: string
   rating: number | null
@@ -24,6 +25,7 @@ export interface ProblemSearchResult {
   platform: string
   platform_problem_id: string
   contest_id: number | null
+  contest_code?: string | null
   index: string
   name: string
   title: string

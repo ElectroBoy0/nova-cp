@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import redis.asyncio as redis
+from redis.asyncio.connection import _AsyncRESP2Parser
 
 from app.config import settings
 
 # -------------------------------------------------------
 # Redis Client
-from redis.asyncio.connection import _AsyncRESP2Parser
+# -------------------------------------------------------
 
 is_tls = settings.REDIS_URL.startswith("rediss://")
 redis_kwargs: dict = {
@@ -67,6 +68,10 @@ class CacheKey:
     @staticmethod
     def sync_status(user_id: str) -> str:
         return f"sync:cf:{user_id}"
+
+    @staticmethod
+    def atcoder_sync_status(user_id: str) -> str:
+        return f"sync:ac:{user_id}"
 
     @staticmethod
     def user_profile(user_id: str) -> str:
