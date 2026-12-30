@@ -263,21 +263,7 @@ export function ProblemPanel({
                 </p>
                 <p className="text-[11px] text-amber-300/80">
                   Algorithmic specifications and test cases are ready below. You can also view the
-                  original statement on {platformLabel}
-                  {!isAtCoder && !sessionCookie ? (
-                    <>
-                      , or{" "}
-                      <a
-                        href="/settings?tab=integrations"
-                        className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-2 hover:text-white"
-                      >
-                        configure your Codeforces session cookie
-                      </a>{" "}
-                      in Settings.
-                    </>
-                  ) : (
-                    "."
-                  )}
+                  original statement on {platformLabel}.
                 </p>
               </div>
             </div>
