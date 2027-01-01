@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
@@ -12,6 +13,10 @@ import httpx
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_WEBHOOK_HEADERS = {
+    "User-Agent": "DiscordBot (https://nova-cp-web.vercel.app, 1.0)",
+}
 
 _SCREENSHOT_DIR = (
     Path(__file__).resolve().parent.parent.parent / "static" / "uploads" / "screenshots"
@@ -187,32 +192,63 @@ class BugWebhookService:
         )
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                if attachment:
-                    filename, data, mime_type = attachment
-                    resp = await client.post(
-                        webhook_url,
-                        data={"payload_json": json.dumps(payload)},
-                        files={"files[0]": (filename, data, mime_type)},
-                    )
-                else:
-                    resp = await client.post(webhook_url, json=payload)
-                resp.raise_for_status()
-            logger.info("Sent bug report alert to Discord webhook.")
-            return True
+            async with httpx.AsyncClient(timeout=10.0, headers=_WEBHOOK_HEADERS) as client:
+                for attempt in range(2):
+                    if attachment:
+                        filename, data, mime_type = attachment
+                        resp = await client.post(
+                            webhook_url,
+                            data={"payload_json": json.dumps(payload)},
+                            files={"files[0]": (filename, data, mime_type)},
+                        )
+                    else:
+                        resp = await client.post(webhook_url, json=payload)
+
+                    if resp.status_code == 429 and attempt == 0:
+                        retry_after_raw = resp.headers.get("Retry-After")
+                        try:
+                            delay = (
+                                min(max(float(retry_after_raw), 0.0), 5.0)
+                                if retry_after_raw
+                                else 1.5
+                            )
+                        except ValueError:
+                            delay = 1.5
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        continue
+
+                    if resp.status_code >= 400:
+                        logger.error(
+                            "Discord webhook rejected request (status=%s, retry_after=%s, body=%s)",
+                            resp.status_code,
+                            resp.headers.get("Retry-After"),
+                            _truncate(resp.text.strip(), 200),
+                        )
+                        return False
+
+                    logger.info("Sent bug report alert to Discord webhook.")
+                    return True
+            return False
         except Exception as exc:
-            logger.error("Failed to send bug report to Discord webhook: %s", exc)
+            logger.error("Failed to send bug report to Discord webhook: %s", type(exc).__name__)
             return False
 
     @staticmethod
     async def _send_slack(webhook_url: str, report: dict[str, Any]) -> bool:
         payload = _format_slack_payload(report)
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, headers=_WEBHOOK_HEADERS) as client:
                 resp = await client.post(webhook_url, json=payload)
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    logger.error(
+                        "Slack webhook rejected request (status=%s, body=%s)",
+                        resp.status_code,
+                        _truncate(resp.text.strip(), 200),
+                    )
+                    return False
             logger.info("Sent bug report alert to Slack webhook.")
             return True
         except Exception as exc:
-            logger.error("Failed to send bug report to Slack webhook: %s", exc)
+            logger.error("Failed to send bug report to Slack webhook: %s", type(exc).__name__)
             return False

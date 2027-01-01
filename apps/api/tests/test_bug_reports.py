@@ -346,12 +346,14 @@ async def test_bug_webhook_service_discord_and_slack(monkeypatch, tmp_path):
     discord_hook = "https://discord.com/api/webhooks/123456/secret-token"
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", discord_hook)
 
-    fake_post = AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda: None))
+    fake_post = AsyncMock(return_value=SimpleNamespace(status_code=204, headers={}, text=""))
     fake_async_client = MagicMock()
     fake_async_client.__aenter__ = AsyncMock(return_value=SimpleNamespace(post=fake_post))
     fake_async_client.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setattr(
-        webhook_service.httpx, "AsyncClient", lambda timeout=10.0: fake_async_client
+        webhook_service.httpx,
+        "AsyncClient",
+        lambda timeout=10.0, headers=None: fake_async_client,
     )
 
     assert await BugWebhookService.send_bug_report_alert(report) is True
@@ -362,8 +364,19 @@ async def test_bug_webhook_service_discord_and_slack(monkeypatch, tmp_path):
     assert parsed_embed["image"]["url"] == "attachment://shot.png"
     assert "files[0]" in call_kwargs["files"]
 
+    # Discord 429 retry-after succeeds on retry
+    fake_post.reset_mock()
+    fake_post.side_effect = [
+        SimpleNamespace(status_code=429, headers={"Retry-After": "0"}, text="rate limited"),
+        SimpleNamespace(status_code=204, headers={}, text=""),
+    ]
+    assert await BugWebhookService.send_bug_report_alert(report) is True
+    assert fake_post.await_count == 2
+    fake_post.side_effect = None
+
     # Slack webhook
     fake_post.reset_mock()
+    fake_post.return_value = SimpleNamespace(status_code=200, headers={}, text="ok")
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", None)
     monkeypatch.setattr(
         settings, "SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T00/B00/XXX"
