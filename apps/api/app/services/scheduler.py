@@ -29,12 +29,19 @@ class TaskScheduler:
         job_name: str,
         interval_seconds: int,
         job_func: Callable[[], Coroutine[Any, Any, None]],
+        initial_delay_seconds: int = 0,
     ) -> None:
         """
         Periodically runs a job. Uses Redis lock with TTL so if the worker crashes
         while holding the lock, it will automatically expire and another worker can pick it up.
         """
         lock_key = f"scheduler:lock:{job_name}"
+
+        if initial_delay_seconds > 0:
+            try:
+                await asyncio.sleep(initial_delay_seconds)
+            except asyncio.CancelledError:
+                return
 
         while self._is_running:
             try:
@@ -143,15 +150,29 @@ class TaskScheduler:
         self._is_running = True
         logger.info("Starting TaskScheduler...")
 
-        # Schedule jobs
-        # 12 hours = 43200 seconds for contests
+        # Schedule jobs with staggered startup delays so cold-boot HTTP traffic isn't throttled
+        # 12 hours = 43200 seconds for contests & global problemsets
         self.tasks.append(
-            asyncio.create_task(self._run_job_with_lock("sync_contests", 43200, self._sync_contests))
+            asyncio.create_task(
+                self._run_job_with_lock(
+                    "sync_contests",
+                    43200,
+                    self._sync_contests,
+                    initial_delay_seconds=90,
+                )
+            )
         )
 
         # 30 minutes = 1800 seconds for user submissions
         self.tasks.append(
-            asyncio.create_task(self._run_job_with_lock("sync_active_users", 1800, self._sync_active_users))
+            asyncio.create_task(
+                self._run_job_with_lock(
+                    "sync_active_users",
+                    1800,
+                    self._sync_active_users,
+                    initial_delay_seconds=30,
+                )
+            )
         )
 
     async def stop(self) -> None:
